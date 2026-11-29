@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+# user environment packages and downloaded model weights stay local (privacy, licence terms)
+environments/*
+!environments/.gitkeep
+models/weights/
+config/local.json
+node_modules/
+# Android build output
+android-capture/.gradle/
+android-capture/build/
+android-capture/app/build/
+android-capture/local.properties
+android-capture/.idea/
+*.iml

@@ -1,0 +1,34 @@
+{
+  "server": { "host": "127.0.0.1", "port": 8765 },
+  "environments_dir": "environments",
+  "video": { "width": 1280, "height": 720, "fps": 15, "source": "phone", "webcam_index": 0 },
+  "render": {
+    "fov_deg": 70,
+    "render_scale": 0.5,
+    "parallax_scale": 0.15,
+    "max_translation": 0.3,
+    "movement_scale": 1.0
+  },
+  "sync": { "max_frame_age_ms": 250, "buffer_size": 4, "tracking_hold_ms": 1000, "neutral_ease_ms": 800 },
+  "segmentation": {
+    "every_n_frames": 2,
+    "ema": 0.6,
+    "feather_px": 5,
+    "min_fragment_ratio": 0.02,
+    "mask_hold_ms": 500
+  },
+  "colour": { "enabled": true, "strength": 0.5 },
+  "postfx": {
+    "enabled": true,
+    "seed": 7,
+    "intensity": 1.0,
+    "grain": 0.02,
+    "chroma_noise": 0.01,
+    "blur_event_ms": [100, 250],
+    "compression_event_ms": [150, 400],
+    "dip_interval_s": [8, 30],
+    "recovery_ms": [200, 500],
+    "event_rate": 1.0
+  },
+  "output": { "virtual_camera": true, "backend": "obs" }
+}
