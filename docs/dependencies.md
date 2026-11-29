@@ -1,0 +1,23 @@
+# Dependencies and licences
+
+Spec §5.4 / §16: every capability comes from an existing project. Code and model-weight licences are
+listed separately — check both again before redistributing an installer.
+
+| Capability (spec §5.3) | Dependency | Code licence | Weights / notes |
+|---|---|---|---|
+| Panorama projection, image transforms, mask refinement, post-FX | OpenCV (`opencv-python`) | Apache-2.0 | — |
+| Arrays | NumPy | BSD-3 | — |
+| Depth inference runtime | onnxruntime (CPU EP) | MIT | — |
+| Depth model | Depth Anything V2 **Small** (ONNX export, `onnx-community/depth-anything-v2-small`) | Apache-2.0 | Small is Apache-2.0; Base/Large are CC-BY-NC-4.0 — do **not** swap in without review |
+| Person segmentation | MediaPipe Tasks `ImageSegmenter` | Apache-2.0 | `selfie_segmenter.tflite`, Apache-2.0 (model card) |
+| Depth mesh / GLB export | trimesh | MIT | replaces Open3D (not needed for a displaced sphere; see ADR-0003) |
+| Image I/O | Pillow | MIT-CMU (HPND) | — |
+| Local web server, WebSockets | aiohttp | Apache-2.0 | — |
+| 3D preview renderer | Three.js (vendored in `environment/renderer/vendor`) | MIT | — |
+| Virtual camera | OBS Studio Virtual Camera via pyvirtualcam | OBS: GPL-2.0 (used as a separate installed app); pyvirtualcam: GPL-2.0 | install OBS separately |
+| Android camera | CameraX | Apache-2.0 | — |
+| Android pose (optional) | ARCore SDK | proprietary Google SDK terms | optional path only (spec §8.2) |
+| Android WebSocket | OkHttp | Apache-2.0 | — |
+| Tests | pytest | MIT | — |
+
+Custom (RoomSpace-owned) modules are listed in `docs/adr/0001-integration-boundaries.md`.
