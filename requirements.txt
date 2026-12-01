@@ -1,5 +1,7 @@
-numpy>=1.26,<2.3
-opencv-python>=4.9
+# install into a project venv: mediapipe pulls numpy 2.x and opencv-contrib-python (a superset of
+# opencv-python; installing both breaks the cv2 module)
+numpy>=2.0
+opencv-contrib-python>=4.10
 onnxruntime>=1.17
 mediapipe>=0.10.14
 trimesh>=4.0
