@@ -1,0 +1,11 @@
+{
+  "id": "depth_anything_v2_small",
+  "task": "monocular relative depth (disparity)",
+  "url": "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx",
+  "file": "depth_anything_v2_small.onnx",
+  "sha256": "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c",
+  "runtime": "onnxruntime CPUExecutionProvider",
+  "input": { "name": "pixel_values", "size": 518, "mean": [0.485, 0.456, 0.406], "std": [0.229, 0.224, 0.225] },
+  "licence": "Apache-2.0 (Small variant only)",
+  "source": "https://github.com/DepthAnything/Depth-Anything-V2"
+}
