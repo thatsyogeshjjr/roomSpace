@@ -14,6 +14,18 @@ def test_faces_to_radius_median_is_one():
     assert np.allclose(eq, 1 / R_MAX, atol=1e-3)  # every face aligned to radius 1
 
 
+def test_seam_alignment_recovers_per_face_scale():
+    from environment.depth import seam_alignment
+    from environment.projection import equirect_dirs, equirect_to_cubemap
+    truth = (2 + equirect_dirs(256, 128) @ np.array([0.3, 0.5, 0.2], np.float32)).astype(np.float32)
+    faces = equirect_to_cubemap(truth, 64)
+    rng = np.random.default_rng(0)
+    scale = {f: 1.0 if f == "pz" else rng.uniform(0.5, 2.0) for f in FACES}
+    warped = {f: faces[f] * scale[f] for f in FACES}
+    for f, s in seam_alignment(warped, 256, 128).items():
+        assert abs(s * scale[f] - 1) < 0.05, f
+
+
 def test_png16_roundtrip(tmp_path):
     v = np.linspace(0, 1, 100, dtype=np.float32).reshape(10, 10)
     write_png16(tmp_path / "d.png", v)

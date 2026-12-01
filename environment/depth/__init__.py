@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 import models
-from environment.projection import FACES, cubemap_to_equirect
+from environment.projection import FACES, cubemap_to_equirect, face_index
 
 MODEL_ID = "depth_anything_v2_small"
 R_MAX = 3.0
@@ -37,12 +37,41 @@ class DepthEstimator:
         return cv2.resize(out, bgr.shape[1::-1], interpolation=cv2.INTER_LINEAR)
 
 
+def seam_alignment(faces, width, height):
+    """Per-face scale making positive disparities agree across cubemap seams (spec §18 risk 2).
+
+    Solved in log space, log s_a + log x_a = log s_b + log x_b, by least squares over neighbouring
+    equirect pixels that come from different faces; pz is the gauge (s=1). Scale-only on purpose: a
+    free per-face shift can drive a whole face to ~0 disparity, i.e. infinitely far.
+    """
+    eq = np.log(np.maximum(cubemap_to_equirect(faces, width, height), 1e-6))
+    idx = face_index(width, height)
+    pairs = [(idx, np.roll(idx, -1, 1), eq, np.roll(eq, -1, 1)),        # horizontal, wraps at +-180
+             (idx[:-1], idx[1:], eq[:-1], eq[1:])]                      # vertical
+    rows, rhs = [], []
+    for ia, ib, xa, xb in pairs:
+        m = ia != ib
+        a = np.zeros((m.sum(), 6))
+        r = np.arange(m.sum())
+        a[r, ia[m]] += 1
+        a[r, ib[m]] -= 1
+        rows.append(a)
+        rhs.append(xb[m] - xa[m])
+    gauge = np.zeros((1, 6))
+    gauge[0, FACES.index("pz")] = 1e3
+    rows.append(gauge)
+    rhs.append([0.0])
+    log_s = np.linalg.lstsq(np.concatenate(rows), np.concatenate(rhs), rcond=None)[0]
+    return {f: float(np.exp(log_s[i])) for i, f in enumerate(FACES)}
+
+
 def faces_to_radius(disparities, width, height):
     """Per-face disparity maps -> (per-face normalised radius, equirect normalised radius) as float32."""
-    aligned = {}
-    for f, d in disparities.items():
-        d = np.maximum(d.astype(np.float32), 1e-6)
-        aligned[f] = d / np.median(d)  # scale-only alignment; median surface -> 1
+    aligned = {f: np.maximum(d.astype(np.float32), 1e-6) for f, d in disparities.items()}
+    for f, s in seam_alignment(aligned, width, height).items():
+        aligned[f] = aligned[f] * s
+    ref = np.median(np.concatenate([a.ravel() for a in aligned.values()]))
+    aligned = {f: a / ref for f, a in aligned.items()}  # median surface -> radius 1
     to_r = lambda d: np.clip(1.0 / d, R_MIN, R_MAX) / R_MAX
     eq = cubemap_to_equirect(aligned, width, height)
     # median on 16-bit keeps foreground/background edges instead of smearing them (spec §7.2 step 7)

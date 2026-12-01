@@ -56,11 +56,18 @@ def equirect_to_cubemap(img, size=None):
     return {f: sample_equirect(img, face_dirs(f, size)) for f in FACES}
 
 
+def face_index(width, height):
+    """Index into FACES of the cubemap face each equirect pixel falls on, (H, W) int."""
+    d = equirect_dirs(width, height)
+    major = np.argmax(np.abs(d), axis=-1)
+    negative = np.take_along_axis(d, major[..., None], -1)[..., 0] <= 0
+    return major * 2 + negative
+
+
 def cubemap_to_equirect(faces, width, height):
     """Reproject six faces (images or float maps) into one equirect of width x height."""
     d = equirect_dirs(width, height)
-    ax = np.abs(d)
-    major = np.argmax(ax, axis=-1)
+    idx = face_index(width, height)
     sample = next(iter(faces.values()))
     size = sample.shape[0]
     out = np.zeros((height, width) + sample.shape[2:], sample.dtype)
@@ -72,9 +79,7 @@ def cubemap_to_equirect(faces, width, height):
             "py": (x / y, z / y), "ny": (-x / y, z / y),
             "pz": (x / z, -y / z), "nz": (x / z, y / z),
         }
-    sel = {"px": (major == 0) & (x > 0), "nx": (major == 0) & (x <= 0),
-           "py": (major == 1) & (y > 0), "ny": (major == 1) & (y <= 0),
-           "pz": (major == 2) & (z > 0), "nz": (major == 2) & (z <= 0)}
+    sel = {f: idx == i for i, f in enumerate(FACES)}
     for f in FACES:
         a, b = uv[f]
         mx = np.nan_to_num((a + 1) / 2 * size - 0.5).astype(np.float32)
