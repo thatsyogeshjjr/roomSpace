@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoomSpace</title>
+<link rel="stylesheet" href="/static/style.css">
+<script type="importmap">
+{ "imports": { "three": "/static/vendor/three.module.js", "three/addons/": "/static/vendor/addons/" } }
+</script>
+</head>
+<body>
+<header>
+  <h1>RoomSpace</h1>
+  <span id="status" class="muted">loading…</span>
+</header>
+<main>
+  <aside id="library">
+    <h2>Environments</h2>
+    <label id="drop" tabindex="0">
+      Drop a 360° panorama here or click to choose (JPEG/PNG, 2:1)
+      <input id="file" type="file" accept="image/jpeg,image/png" hidden>
+    </label>
+    <p id="import-msg" class="muted" role="status"></p>
+    <ul id="envs"></ul>
+  </aside>
+  <section id="viewer-wrap">
+    <div id="viewer" tabindex="0" aria-label="Environment preview: drag to look around, WASD/arrow keys to move"></div>
+    <p class="muted">Drag to look around · WASD / arrows move within the parallax limit · R recenters</p>
+  </section>
+</main>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

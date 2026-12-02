@@ -1,0 +1,113 @@
+// Environment library UI: import, progress, rename, delete, default, reprocess, preview (spec §7.5, FR-11).
+import { createViewer } from './viewer.js';
+
+const $ = s => document.querySelector(s);
+const viewer = createViewer($('#viewer'));
+let viewing = null;
+let envs = [];
+
+async function api(method, url, body) {
+  const opts = { method };
+  if (body instanceof FormData) opts.body = body;
+  else if (body) { opts.body = JSON.stringify(body); opts.headers = { 'Content-Type': 'application/json' }; }
+  const r = await fetch(url, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(data.message || r.statusText), { status: r.status, data });
+  return data;
+}
+
+function el(tag, props = {}, ...children) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
+}
+
+async function refresh() {
+  const [list, jobs] = await Promise.all([api('GET', '/api/environments'), api('GET', '/api/jobs')]);
+  envs = list;
+  const running = jobs.filter(j => j.status === 'running' || j.status === 'queued');
+  const ul = $('#envs');
+  ul.replaceChildren(...envs.map(m => renderEnv(m, running.find(j => j.env_id === m.id))));
+  $('#status').textContent = running.length ? `preparing ${running.length} environment(s)…` : `${envs.length} environment(s)`;
+  if (!viewing) {
+    const first = envs.find(m => m.default && m.status === 'ready') || envs.find(m => m.status === 'ready');
+    if (first) view(first);
+  }
+  if (running.length) setTimeout(refresh, 800);
+}
+
+function renderEnv(m, job) {
+  const li = el('li', { className: 'env' + (m.id === viewing ? ' selected' : '') });
+  if (m.status === 'ready') li.append(el('img', { src: `/env/${m.id}/scene/preview.jpg?t=${m.processing?.prepared_at}`, alt: `${m.name} preview` }));
+  const status = job ? `${job.stage || 'queued'} ${Math.round(job.progress * 100)}%`
+    : m.status === 'ready' ? (m.depth?.status === 'ok' ? 'ready · depth' : 'ready · rotation only') : m.status;
+  li.append(el('div', { className: 'row' },
+    el('span', { className: 'name', textContent: m.name + (m.default ? ' ★' : '') }),
+    el('span', { className: 'muted', textContent: status })));
+  if (m.error) li.append(el('div', { className: 'error', textContent: `failed at ${m.error.stage}: ${m.error.message}` }));
+  const yaw = el('input', { type: 'number', step: 5, value: 0, title: 'Heading offset (degrees)', 'aria-label': 'Heading offset in degrees' });
+  api('GET', `/env/${m.id}/settings.json`).then(s => { yaw.value = s.yaw_offset_deg; }).catch(() => {});
+  yaw.onchange = async () => {
+    await api('PATCH', `/api/environments/${m.id}`, { settings: { yaw_offset_deg: Number(yaw.value) } });
+    if (m.id === viewing) view(m);
+  };
+  li.append(el('div', { className: 'row' },
+    button('View', () => view(m), m.status !== 'ready'),
+    button('Default', async () => { await api('POST', `/api/environments/${m.id}/default`); refresh(); }),
+    button('Rename', async () => {
+      const name = prompt('New name', m.name);
+      if (name) { await api('PATCH', `/api/environments/${m.id}`, { name }); refresh(); }
+    }),
+    button('Reprocess', async () => { await api('POST', `/api/environments/${m.id}/reprocess`); refresh(); }, !!job),
+    button('Delete', async () => {
+      if (!confirm(`Delete "${m.name}"? Its source panorama and generated assets are removed.`)) return;
+      await api('DELETE', `/api/environments/${m.id}`);
+      if (viewing === m.id) viewing = null;
+      refresh();
+    }),
+    el('label', { className: 'muted' }, 'yaw ', yaw)));
+  return li;
+}
+
+function button(label, onclick, disabled = false) {
+  return el('button', { textContent: label, onclick: () => Promise.resolve(onclick()).catch(e => alert(e.message)), disabled });
+}
+
+async function view(m) {
+  viewing = m.id;
+  const settings = await api('GET', `/env/${m.id}/settings.json`);
+  await viewer.load(m.id, settings);
+  document.querySelectorAll('.env').forEach((li, i) => li.classList.toggle('selected', envs[i]?.id === m.id));
+  await api('POST', `/api/environments/${m.id}/select`).catch(() => {});
+}
+
+async function importFile(file, projection) {
+  const form = new FormData();
+  form.append('file', file);
+  if (projection) form.append('projection', projection);
+  $('#import-msg').textContent = `importing ${file.name}…`;
+  try {
+    await api('POST', '/api/environments', form);
+    $('#import-msg').textContent = `${file.name} imported; preparing in the background`;
+  } catch (e) {
+    if (e.data?.stage === 'projection' && !projection &&
+        confirm(`${e.message}\n\nImport it as an equirectangular panorama anyway?`)) return importFile(file, 'equirectangular');
+    $('#import-msg').textContent = e.status === 409 ? `Already in the library (${e.data.id})` : `Import failed: ${e.message}`;
+  }
+  refresh();
+}
+
+const drop = $('#drop');
+drop.onclick = e => { if (e.target === drop) $('#file').click(); };
+drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') $('#file').click(); };
+$('#file').onchange = e => [...e.target.files].forEach(f => importFile(f));
+document.body.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+document.body.addEventListener('dragleave', () => drop.classList.remove('over'));
+document.body.addEventListener('drop', e => {
+  e.preventDefault();
+  drop.classList.remove('over');
+  [...e.dataTransfer.files].forEach(f => importFile(f));
+});
+
+refresh();
+export { viewer };

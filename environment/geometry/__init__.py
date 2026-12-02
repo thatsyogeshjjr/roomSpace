@@ -44,8 +44,14 @@ def build_mesh(texture_bgr, radius=None, cols=256, rows=128, max_texture_width=2
     return trimesh.Trimesh(verts, tris, visual=trimesh.visual.TextureVisuals(uv=uv, image=image), process=False)
 
 
-def export_glb(mesh, path):
-    path.write_bytes(trimesh.exchange.gltf.export_glb(mesh))
+def export_glb(mesh, path, texture_bgr):
+    """GLB with the depth mesh plus a plain far sphere ("fallback") showing through dropped triangles."""
+    scene = trimesh.Scene()
+    scene.add_geometry(mesh, node_name="depth", geom_name="depth")
+    far = build_mesh(texture_bgr, None, cols=128, rows=64)
+    far.apply_scale(R_MAX * 1.02)
+    scene.add_geometry(far, node_name="fallback", geom_name="fallback")
+    path.write_bytes(trimesh.exchange.gltf.export_glb(scene))
 
 
 def preview(texture_bgr, yaw_deg=0.0, size=(640, 360), fov_deg=80):

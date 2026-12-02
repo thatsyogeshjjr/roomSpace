@@ -1,0 +1,28 @@
+:root { --bg: #f6f6f4; --fg: #1d1d1b; --muted: #6b6b66; --card: #fff; --line: #deded8; --accent: #2f6fdb; --bad: #c0392b; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161615; --fg: #ececea; --muted: #9a9a94; --card: #20201f; --line: #34342f; --accent: #6b9cf0; --bad: #ec7063; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+header { display: flex; gap: 1rem; align-items: baseline; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+h1 { font-size: 1.1rem; margin: 0; }
+h2 { font-size: .95rem; margin: 0 0 .5rem; }
+.muted { color: var(--muted); }
+main { display: grid; grid-template-columns: 320px 1fr; gap: 1rem; padding: 1rem; }
+@media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+#drop { display: block; border: 2px dashed var(--line); border-radius: 8px; padding: 1rem; text-align: center; cursor: pointer; color: var(--muted); }
+#drop.over, #drop:focus { border-color: var(--accent); outline: none; }
+#envs { list-style: none; padding: 0; margin: .5rem 0; display: grid; gap: .5rem; }
+.env { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .5rem; }
+.env.selected { border-color: var(--accent); }
+.env img { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 4px; background: var(--line); }
+.env .row { display: flex; gap: .3rem; flex-wrap: wrap; align-items: center; margin-top: .3rem; }
+.env .name { font-weight: 600; flex: 1; }
+.env .error { color: var(--bad); }
+button { font: inherit; padding: .2rem .5rem; border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 4px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+input { font: inherit; background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; }
+input[type=number] { width: 4.5rem; }
+#viewer { width: 100%; aspect-ratio: 16/9; background: #000; border-radius: 8px; overflow: hidden; cursor: grab; }
+#viewer:active { cursor: grabbing; }
+#viewer canvas { display: block; width: 100%; height: 100%; }

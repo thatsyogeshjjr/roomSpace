@@ -58,7 +58,7 @@ def prepare(lib, env_id, progress=lambda stage, frac: None, estimator=None):
         stage = "geometry"
         progress(stage, 0.8)
         (d / "scene").mkdir(exist_ok=True)
-        geometry.export_glb(geometry.build_mesh(pano, eq), d / "scene" / "depth_mesh.glb")
+        geometry.export_glb(geometry.build_mesh(pano, eq), d / "scene" / "depth_mesh.glb", pano)
 
         stage = "preview"
         progress(stage, 0.9)
