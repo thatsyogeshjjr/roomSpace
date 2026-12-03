@@ -11,10 +11,10 @@ FACES = ("px", "nx", "py", "ny", "pz", "nz")  # Three.js CubeTexture order
 
 
 def equirect_coords(dirs, width, height):
-    """Unit directions (...,3) -> float32 pixel coords (map_x, map_y) in a width x height equirect."""
+    """Directions (...,3), any length, -> float32 pixel coords (map_x, map_y) in a width x height equirect."""
     x, y, z = dirs[..., 0], dirs[..., 1], dirs[..., 2]
     lon = np.arctan2(x, -z)
-    lat = np.arcsin(np.clip(y, -1.0, 1.0))
+    lat = np.arctan2(y, np.hypot(x, z))  # scale-invariant, so callers can skip normalising
     map_x = ((lon + np.pi) / (2 * np.pi) * width - 0.5).astype(np.float32)
     map_y = ((np.pi / 2 - lat) / np.pi * height - 0.5).astype(np.float32)
     return map_x, map_y
