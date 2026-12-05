@@ -3,24 +3,111 @@
 Panorama-driven, pose-aware virtual background for video calls. Local-first, CPU-only baseline for
 Windows 10/11 + an Android phone. Design: [docs/roomspace_system_design-1.pdf](docs/roomspace_system_design-1.pdf).
 
-RoomSpace is an integration layer (spec §5): OpenCV, onnxruntime, MediaPipe, trimesh, Three.js, aiohttp,
-pyvirtualcam/OBS and CameraX/ARCore do the real work.
-
-## Layout
-
-```
-android-capture/   Android camera + pose sender
-host/              live path: app, ingest, sync, segmentation, compositing, postfx, obs
-environment/       offline path: importer, projection, depth, geometry, renderer
-models/            model manifests (weights are fetched, not committed)
-environments/      user environment packages
-config/            default.json (+ optional local.json overrides)
-tests/  docs/
-```
-
-## Setup
+RoomSpace is an integration layer (spec §5, [ADR-0001](docs/adr/0001-integration-boundaries.md)):
+OpenCV, onnxruntime + Depth Anything V2 Small, MediaPipe, trimesh, Three.js, aiohttp, pyvirtualcam/OBS and
+CameraX/ARCore do the real work. Dependencies and licences: [docs/dependencies.md](docs/dependencies.md).
 
 ```
-pip install -r requirements.txt
-pytest -q
+Android phone ──camera + pose (WebSocket)──▶ host ── render room from pose ──┐
+                                              │                              ▼
+environments/<id>  ◀── import + cubemap + depth + GLB (offline job)   segment person → colour match
+                                                                       → composite → post-FX
+                                                                       → OBS Virtual Camera + preview
 ```
+
+## Setup (Windows)
+
+```
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python -m models.fetch        # Depth Anything V2 Small (Apache-2.0) + selfie segmenter
+.venv\Scripts\python -m pytest -q
+```
+
+Use a venv: mediapipe needs numpy 2 and `opencv-contrib-python`, which conflict with many base
+Anaconda installs. Install [OBS Studio](https://obsproject.com) (26.1+) for the virtual camera.
+
+## Run
+
+```
+.venv\Scripts\python -m host.app            # UI on http://127.0.0.1:8765, prints the phone session token
+.venv\Scripts\python -m host.app --webcam 0 # no phone: use a local camera (rotation stays neutral)
+.venv\Scripts\python -m host.app --lan      # accept the phone over Wi-Fi (control UI stays local-only)
+```
+
+1. Drop a 2:1 equirectangular JPEG/PNG onto the page (or click the drop zone). It is validated, the
+   original is preserved, and preparation (colour correction → cubemap → depth → GLB + preview) runs in
+   the background. Non-2:1 images ask you to confirm the projection; set the heading with *yaw*.
+2. *View* previews the environment in Three.js (drag to look, WASD to move within the parallax limit)
+   and selects it for the live output. *Default* picks the one loaded at start-up.
+3. Phone: build `android-capture` (below), connect, enter the host URL and the session token, *Start*.
+4. Check the live preview and tracking state, press *Recenter phone view* while holding the phone where
+   the call should face.
+5. In Zoom/Teams/WhatsApp/browser, choose **OBS Virtual Camera**. RoomSpace drives that device itself,
+   so do not also press *Start Virtual Camera* inside OBS. Some apps need a restart to list it.
+
+### Android sender
+
+```
+cd android-capture
+set JAVA_HOME=C:\Program Files\Android\Android Studio\jbr
+gradlew assembleDebug
+adb install app\build\outputs\apk\debug\app-debug.apk
+adb reverse tcp:8765 tcp:8765               # USB: the phone then uses ws://127.0.0.1:8765
+```
+
+ARCore phones send rotation + translation (parallax); others fall back to CameraX + the rotation-vector
+sensor (orientation only, translation never integrated from the IMU).
+
+### Tools
+
+- `python -m tools.fake_phone --token TOKEN person.jpg` — stream an image/video + a moving pose over the
+  real phone protocol (testing without a phone).
+- `python -m tools.profile --image person.jpg [--vcam]` — end-to-end CPU profile (stage timings, FPS,
+  latency).
+
+## Configuration
+
+`config/default.json`; put overrides in `config/local.json` (git-ignored). Main knobs: `video` (size,
+fps), `render.render_scale` (background render resolution), `render.max_translation` /
+`parallax_scale` / `movement_scale`, `segmentation.every_n_frames`, `colour.strength`, `postfx.*`
+(seeded event model, spec §11.2), `output.virtual_camera`.
+
+## Environment package (spec §7.4)
+
+```
+environments/<id>/
+  manifest.json          source checksum, projection, dimensions, depth model, settings, axes, origin, times
+  settings.json          yaw/pitch alignment, correction switches
+  source_panorama.<ext>  original, byte-for-byte
+  corrected_panorama.jpg
+  cubemap/{px,nx,py,ny,pz,nz}.png
+  depth/{px,...,nz}.png  depth/equirect.png   16-bit normalised radius (ADR-0002)
+  scene/depth_mesh.glb   scene/preview.jpg
+```
+
+## Status against the development phases (spec §17)
+
+| Phase | State | Evidence |
+|---|---|---|
+| P0 panorama viewer | done | supplied bedroom panorama imports and renders in Three.js with mouse yaw/pitch |
+| P1 depth-aware environment | done | per-face Depth Anything V2 Small, seam scale alignment, displaced GLB with fallback sphere; `tests/test_render.py` checks bounded parallax |
+| P2 environment library | done | import/duplicate/rename/delete/default/reprocess, background jobs, API tests |
+| P3 Android tracking | built, not phone-tested | APK compiles; protocol, token, clock sync and pose handling tested with a simulated phone |
+| P4 person compositing | done | MediaPipe matte + refinement, verified on a sample portrait |
+| P5 lighting + post-FX | done | LUT colour/exposure/black-level match; seeded blur/grain/compression/dip events with bypass |
+| P6 virtual camera | output verified | pyvirtualcam opens *OBS Virtual Camera*; selection inside a conferencing app still needs a manual check |
+| P7 optimisation | done for dev machine | `tools.profile`: ~54 ms/frame at 720p (≈18 FPS sustainable vs 15 FPS target), CPU only |
+
+## Limitations
+
+- Depth is relative and single-view (spec §18): the nadir face of stitched panoramas (floor seen straight
+  down, often blurred by stitching) gets unreliable depth. Translation is clamped small for this reason.
+- The post-FX layer is a stylistic texture. It does not measure or simulate network conditions.
+- ARCore is optional and proprietary (spec §6); phone and camera clock alignment assumes the device
+  reports camera and sensor timestamps on the same clock (true for most devices).
+
+## Privacy and security (spec §16)
+
+Video and pose stay on this machine; nothing is recorded or uploaded. The host binds to 127.0.0.1 by
+default; with `--lan` only the token-gated `/ws/phone` endpoint is reachable from the network.
