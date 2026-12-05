@@ -6,7 +6,7 @@ import pytest
 
 import models
 from host import config
-from host.segmentation import MAX_REJECTS, MaskRefiner, MediaPipeSegmenter, ModNetMatter, Segmentation, _openvino_gpu
+from host.segmentation import MAX_REJECTS, HeadGuard, MaskRefiner, MediaPipeSegmenter, ModNetMatter, Segmentation, _openvino_gpu
 
 MS = 1_000_000
 
@@ -130,5 +130,26 @@ def test_single_model_misses_keep_the_last_good_person():
     for i in range(1, MAX_REJECTS + 1):
         seg.submit(np.ones_like(good), i * MS)
         assert seg.result(i * MS)[0] is good               # misses discarded: no blink
-    seg.submit(np.ones_like(good), 50 * MS)
-    assert seg.result(50 * MS)[1].max() == 0              # still nobody after ~0.5 s: really left
+    seg.submit(np.ones_like(good), 5000 * MS)
+    got, alpha = seg.result(5000 * MS)
+    assert got is good and alpha.max() > 0.9 and seg.frozen  # nobody in view: frozen on the last frame with them
+    seg.segmenter = model                                  # back in view: live again
+    seg.submit(np.ones_like(good), 5001 * MS)
+    assert seg.result(5001 * MS)[0] is not good and not seg.frozen
+
+
+@pytest.mark.skipif(models.weights_path("yunet") is None, reason="weights not fetched")
+def test_head_guard_keeps_face_and_learnt_hair():
+    blue, hair, skin = (255, 0, 0), (30, 40, 90), (120, 150, 200)
+    img = np.full((200, 200, 3), blue, np.uint8)
+    img[35:80, 70:130] = hair
+    cv2.ellipse(img, (100, 101), (24, 36), 0, 0, 360, skin, -1)
+    g = HeadGuard()
+    g.faces = lambda bgr: [(80.0, 80.0, 40.0, 50.0)]       # detector stub: face box below the hair
+    raw = np.zeros((200, 200), np.float32)                 # the matting model lost the whole head
+    out = g(img, raw)
+    assert out[100, 100] == 1 and out[50, 100] == 0        # face kept; hair unknown without a reference
+    g.learn(img, (img != blue).any(2).astype(np.float32))  # reference photo of the same person
+    out = g(img, raw)
+    assert out[50, 100] > 0.5                              # their hair is now kept too
+    assert out[30, 50] < 0.1                               # room colours next to the head are not

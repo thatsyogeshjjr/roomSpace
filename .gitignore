@@ -7,6 +7,8 @@ environments/*
 !environments/.gitkeep
 models/weights/
 config/local.json
+# the user's reference photo for the head guard (personal data)
+person_reference.jpg
 node_modules/
 # Android build output
 android-capture/.gradle/

@@ -16,10 +16,28 @@ import models
 
 MODEL_ID = "selfie_segmenter"
 MODNET_ID = "modnet"
+FACE_ID = "yunet"
 # matting and refinement work at this width; the soft matte is upsampled to the frame size
 WORK_WIDTH = 640
 DROPOUT_RATIO = 0.35   # matte coverage below this share of the running average counts as a model miss
 MAX_REJECTS = 6        # ~0.5 s of misses in a row, then accept that the person really left
+ABSENT_RATIO = 0.002   # matte coverage below this: nobody in frame -> freeze on the last frame with the person
+FACE_HOLD = 5          # frames a lost face box is kept (head turns, motion blur)
+HEAD_BOX = (-0.9, -1.1, 2.8, 2.6)  # head+hair region around a face box (x, y, w, h in face-box units)
+TEMPLATE = (64, 64)
+COLOUR_BINS = 8 * 16 * 16  # Lab head colour model (L 8, a 16, b 16 bins)
+
+
+def _colour_bin(bgr):
+    """Lab colour bin per pixel: hue is noise on grey/black hair; grey hair vs a white wall differ in L.
+    (numpy lookup: cv2.calcBackProject returns zeros for 3-channel Lab in OpenCV 5.1.)"""
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab).astype(np.int32)
+    return ((lab[..., 0] >> 5) * 16 + (lab[..., 1] >> 4)) * 16 + (lab[..., 2] >> 4)
+
+
+def _colour_hist(bins, mask):
+    h = np.bincount(bins[mask], minlength=COLOUR_BINS).astype(np.float32)
+    return h / max(h.sum(), 1)
 
 
 def _openvino_gpu():
@@ -123,6 +141,77 @@ def default_factory(cfg):
     return make
 
 
+class HeadGuard:
+    """Keeps the whole face in the matte: matting models drop dark hair, glasses rims or a shadowed cheek,
+    a face detector does not. With a reference photo of the person it also learns their own head/hair
+    silhouette and colours, and keeps head-region pixels that match both."""
+
+    def __init__(self):
+        path = models.weights_path(FACE_ID)
+        if path is None:
+            raise RuntimeError(f"{FACE_ID} weights not found; run: python -m models.fetch")
+        self._det = cv2.FaceDetectorYN.create(str(path), "", (320, 320), 0.7)
+        self.template, self.hist = None, None
+        self._faces, self._miss = [], 0
+
+    def faces(self, bgr):
+        h, w = bgr.shape[:2]
+        s = min(1.0, 320 / w)  # a call-sized face is still ~40 px at 320 wide; detection cost drops ~4x
+        small = bgr if s == 1 else cv2.resize(bgr, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
+        self._det.setInputSize(small.shape[1::-1])
+        _, f = self._det.detect(small)
+        return [] if f is None else [tuple(float(v) / s for v in r[:4]) for r in f]
+
+    @staticmethod
+    def _head(face):
+        x, y, fw, fh = face
+        bx, by, bw, bh = HEAD_BOX
+        return int(x + bx * fw), int(y + by * fh), max(int(bw * fw), 1), max(int(bh * fh), 1)
+
+    def learn(self, photo, alpha):
+        """Remember the head silhouette (in face-box units) and hair/skin colours from a reference photo."""
+        faces = self.faces(photo)
+        if not faces:
+            raise ValueError("no face found in the reference photo")
+        x, y, w, h = self._head(max(faces, key=lambda f: f[2] * f[3]))
+        centre = (x + w / 2, y + h / 2)
+        crop = cv2.getRectSubPix(alpha.astype(np.float32), (w, h), centre)
+        self.hist = _colour_hist(_colour_bin(cv2.getRectSubPix(photo, (w, h), centre)), crop > 0.5)
+        self.template = cv2.resize(crop, TEMPLATE, interpolation=cv2.INTER_AREA)
+
+    def __call__(self, bgr, raw):
+        """raw: person probability at bgr's size; returns it with the face (and learnt head) filled in."""
+        faces = self.faces(bgr)
+        if faces:
+            self._faces, self._miss = faces, 0
+        elif self._miss < FACE_HOLD:
+            self._miss, faces = self._miss + 1, self._faces
+        out = raw.astype(np.float32, copy=True)
+        H, W = out.shape
+        for f in faces:
+            x, y, fw, fh = f
+            face = np.zeros((H, W), np.uint8)  # the detector box runs hairline to chin: stay inside it
+            cv2.ellipse(face, (int(x + fw / 2), int(y + 0.5 * fh)), (int(0.42 * fw), int(0.5 * fh)), 0, 0, 360, 1, -1)
+            out = np.maximum(out, face)
+            if self.template is None:
+                continue
+            hx, hy, hw, hh = self._head(f)
+            x0, y0, x1, y1 = max(hx, 0), max(hy, 0), min(hx + hw, W), min(hy + hh, H)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            shape = cv2.resize(self.template, (hw, hh))[y0 - hy:y1 - hy, x0 - hx:x1 - hx]
+            bins = _colour_bin(bgr[y0:y1, x0:x1])
+            # colours of the real room right around this head now: matte says background, photo says no head
+            room_hist = _colour_hist(bins, (raw[y0:y1, x0:x1] < 0.2) & (shape < 0.1))
+            # keep a pixel only where its colour is likelier on the person than in the room beside them:
+            # the learnt shape alone would keep room pixels where the hair is styled differently today
+            ratio = self.hist / (self.hist + room_hist + 1e-6)  # 0.5: equally likely person or room
+            ratio = np.clip((ratio - 0.35) / 0.3, 0, 1).astype(np.float32)
+            like = cv2.GaussianBlur(ratio[bins], (0, 0), 2)
+            out[y0:y1, x0:x1] = np.maximum(out[y0:y1, x0:x1], shape * like)
+        return out
+
+
 class MaskRefiner:
     """Temporal smoothing, fragment/hole clean-up, edge choke and feathering."""
 
@@ -174,6 +263,15 @@ class Segmentation:
         if getattr(self.segmenter, "device", None):
             self.model += f" ({self.segmenter.device})"
         self.inference_ms = 0.0
+        self.guard = None
+        if self.segmenter is not None and cfg.get("face_guard", True):
+            try:
+                self.guard = HeadGuard()
+            except RuntimeError:
+                pass  # no face weights: matte as before
+        self.reference = None        # path of the learnt reference photo
+        self.frozen = False
+        self._model_lock = threading.Lock()  # the worker and a reference-photo upload share one model
         self._result = None          # (submitted_ns, frame, alpha)
         self._pending = None         # (frame, ts_ns, valid, submitted_ns)
         self._coverage = None        # running person coverage, for the dropout guard
@@ -201,17 +299,38 @@ class Segmentation:
         self._coverage = cov if not self._coverage else 0.8 * self._coverage + 0.2 * cov
         return False
 
+    def learn_reference(self, photo, path=None):
+        """Teach the head guard how this person looks from a photo of them (raises ValueError if unusable)."""
+        if self.guard is None:
+            raise ValueError("face guard unavailable (run: python -m models.fetch)")
+        h, w = photo.shape[:2]
+        small = photo if w <= WORK_WIDTH else cv2.resize(photo, (WORK_WIDTH, round(h * WORK_WIDTH / w)),
+                                                         interpolation=cv2.INTER_AREA)
+        with self._model_lock:
+            self.guard.learn(small, self.segmenter(small, time.monotonic_ns() / 1e6))
+        self.reference = path
+
     def process(self, bgr, now_ns, valid=None, submitted_ns=None):
         """Matte one frame synchronously and publish (frame, alpha); `valid` masks letterbox bars.
         Freshness is judged by `submitted_ns` (host time), not the frame's capture time."""
         h, w = bgr.shape[:2]
         t0 = time.perf_counter()
+        stamp = now_ns if submitted_ns is None else submitted_ns
         try:
             small = bgr if w <= WORK_WIDTH else cv2.resize(bgr, (WORK_WIDTH, round(h * WORK_WIDTH / w)),
                                                            interpolation=cv2.INTER_AREA)
-            raw = self.segmenter(small, now_ns / 1e6)
+            with self._model_lock:
+                raw = self.segmenter(small, now_ns / 1e6)
+                if self.guard is not None:
+                    raw = self.guard(small, raw)
             if valid is not None:
                 raw = raw * cv2.resize(valid, raw.shape[1::-1], interpolation=cv2.INTER_NEAREST)
+            if float((raw > 0.5).mean()) < ABSENT_RATIO:
+                with self._lock:  # nobody in frame: keep showing the last frame that had the person
+                    if self._result is not None:
+                        self._result = (stamp,) + self._result[1:]
+                        self.frozen = True
+                        return
             if self._dropout(raw):
                 return
             mask = self.refiner(raw)
@@ -219,7 +338,8 @@ class Segmentation:
             if valid is not None:
                 alpha = alpha * valid
             with self._lock:
-                self._result = (now_ns if submitted_ns is None else submitted_ns, bgr, alpha)
+                self._result = (stamp, bgr, alpha)
+                self.frozen = False
             self.error = None
         except Exception as e:  # noqa: BLE001
             self.error = str(e)
