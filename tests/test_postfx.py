@@ -76,3 +76,11 @@ def test_pixelation_and_compression_are_tunable_and_monotonic():
     assert diff(compression=0.2) < diff(compression=0.9)
     blocky = PostFX(dict(base, pixelation=1.0)).apply(img, 0.0)
     assert (blocky[:24:3, :24:3] == blocky[0, 0]).all()  # 24 px blocks are flat
+
+
+def test_movement_boosts_pixelation_and_blur():
+    img = np.random.default_rng(0).integers(0, 255, (72, 128, 3), dtype=np.uint8)
+    cfg = dict(config.load()["postfx"], grain=0, chroma_noise=0, event_rate=1e-3)
+    still, moving = PostFX(cfg).apply(img, 0.0, 0.0), PostFX(cfg).apply(img, 0.0, 1.0)
+    detail = lambda im: np.abs(np.diff(im.astype(int), axis=1)).mean()
+    assert detail(moving) < 0.5 * detail(still)

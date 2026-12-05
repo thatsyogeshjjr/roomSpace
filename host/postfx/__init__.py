@@ -98,8 +98,9 @@ class PostFX:
         i = self.rng.integers(NOISE_BANK)
         return self._bank[0][i], self._bank[1][self.rng.integers(NOISE_BANK)]
 
-    def apply(self, img, t):
-        """img: final 8-bit BGR composite; t: frame time in seconds (monotonic)."""
+    def apply(self, img, t, motion=0.0):
+        """img: final 8-bit BGR composite; t: frame time in seconds (monotonic); motion: 0-1 scene movement,
+        which pushes pixelation and blur up the way a real call's encoder smears fast motion."""
         c = self.cfg
         if not c["enabled"] or c["intensity"] <= 0:
             return img
@@ -114,12 +115,12 @@ class PostFX:
             s = 1 - 0.6 * env["dip"] * min(k, 1)
             small = cv2.resize(out, (max(int(w * s), 16), max(int(h * s), 9)), interpolation=cv2.INTER_AREA)
             out = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
-        pix = float(np.clip(c.get("pixelation", 0.0), 0, 1))
+        pix = float(np.clip(c.get("pixelation", 0.0) + c.get("motion_pixelation", 0.0) * motion, 0, 1))
         if pix > 0:  # tunable mosaic: 0 -> off, 1 -> 24 px blocks
             block = 1 + pix * 23
             small = cv2.resize(out, (max(int(w / block), 1), max(int(h / block), 1)), interpolation=cv2.INTER_AREA)
             out = cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
-        sigma = k * (c.get("blur", 0.0) + soft + 2.0 * env["blur"] + 1.2 * env["dip"])
+        sigma = k * (c.get("blur", 0.0) + soft + 2.0 * env["blur"] + 1.2 * env["dip"]) + c.get("motion_blur", 0.0) * motion
         motion = next((e for e in self.events if e["kind"] == "blur" and e["motion"] and self._envelope(e, t) > 0.3), None)
         if motion is not None:
             out = cv2.filter2D(out, -1, MOTION_KERNELS[motion["motion_len"]])
@@ -142,4 +143,5 @@ class PostFX:
     def status(self):
         return {"enabled": self.cfg["enabled"], "active": sorted({e["kind"] for e in self.events}),
                 "events_started": len(self.log),
-                **{k: self.cfg.get(k, 0.0) for k in ("blur", "pixelation", "compression", "intensity", "event_rate")}}
+                **{k: self.cfg.get(k, 0.0) for k in ("blur", "pixelation", "compression", "intensity", "event_rate",
+                                                     "motion_pixelation", "motion_blur")}}
