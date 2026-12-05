@@ -20,7 +20,7 @@ environments/<id>  ◀── import + cubemap + depth + GLB (offline job)   segm
 ```
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python -m models.fetch        # Depth Anything V2 Small, MODNet matting, MediaPipe fallback (all Apache-2.0)
+.venv\Scripts\python -m models.fetch        # Depth Anything V2 Small, MODNet matting, MediaPipe fallback (Apache-2.0), YuNet face detector (MIT)
 .venv\Scripts\python -m pytest -q
 ```
 
@@ -104,9 +104,11 @@ All of these are sliders in the *Live output* panel and keys under `look` / `pos
 ## Configuration
 
 `config/default.json`; put overrides in `config/local.json` (git-ignored). Main knobs: `video` (size,
-fps), `render.render_scale` (background render resolution), `render.max_translation` /
-`parallax_scale` / `movement_scale`, `segmentation.every_n_frames`, `colour.strength`, `postfx.*`
-(seeded event model, spec §11.2), `output.virtual_camera`.
+fps; `match_phone` makes the output the phone's frame size), `render.render_scale` (background render
+resolution), `render.max_translation` / `parallax_scale` / `movement_scale`, `segmentation` (`device`,
+input sizes, `mask_hold_ms`, `face_guard`, `reference_photo`), `look.*`, `colour.strength`, `postfx.*`
+(seeded event model, spec §11.2; `pixelation`, `compression`, `motion_pixelation`, `motion_blur`),
+`output.virtual_camera`.
 
 ## Environment package (spec §7.4)
 
@@ -129,10 +131,10 @@ environments/<id>/
 | P1 depth-aware environment | done | per-face Depth Anything V2 Small, seam scale alignment, displaced GLB with fallback sphere; `tests/test_render.py` checks bounded parallax |
 | P2 environment library | done | import/duplicate/rename/delete/default/reprocess, background jobs, API tests |
 | P3 Android tracking | tester APK built, not phone-tested | signed release APK (front/back camera, ARCore optional); protocol, token, clock sync and pose handling tested with a simulated phone |
-| P4 person compositing | done | MODNet matting paired with its frame, decontaminated edges; verified on a sample portrait |
+| P4 person compositing | done | MODNet matting paired with its frame, decontaminated edges, YuNet face guard + reference-photo head model, freeze when nobody is in view; verified on a sample portrait |
 | P5 lighting + post-FX | done | LUT colour/exposure/black-level match; seeded blur/grain/compression/dip events with bypass |
 | P6 virtual camera | output verified | pyvirtualcam opens *OBS Virtual Camera*; selection inside a conferencing app still needs a manual check |
-| P7 optimisation | done for dev machine | `tools.profile`: ~57 ms/frame at 720p with MODNet on the Iris Xe + relighting (≈17 FPS sustainable, worst case); CPU-only fallback ≈15 FPS |
+| P7 optimisation | done for dev machine | `tools.profile`: ~57 ms/frame at 720p with MODNet on the Iris Xe + relighting (≈17 FPS sustainable, worst case); CPU-only fallback ≈15 FPS. At a phone's full frame size (e.g. 820×1024) ≈80 ms/frame, so the overload ladder steps in sooner |
 
 ## Limitations
 
@@ -141,8 +143,13 @@ environments/<id>/
 - The post-FX layer is a stylistic texture. It does not measure or simulate network conditions.
 - ARCore is optional and proprietary (spec §6); phone and camera clock alignment assumes the device
   reports camera and sensor timestamps on the same clock (true for most devices).
+- Hair restored from the reference photo is colour-gated: short grey hair against a light wall can stay
+  partly see-through. The face itself is always kept.
+- Matching the phone's size restarts the OBS virtual camera; the conferencing app may blink once, and a
+  portrait phone gives a portrait feed (some apps pillarbox it).
 
 ## Privacy and security (spec §16)
 
-Video and pose stay on this machine; nothing is recorded or uploaded. The host binds to 127.0.0.1 by
+Video and pose stay on this machine; nothing is recorded or uploaded. The optional reference photo is
+stored only as `person_reference.jpg` in the project folder (git-ignored); delete it to forget it. The host binds to 127.0.0.1 by
 default; with `--lan` only the token-gated `/ws/phone` endpoint is reachable from the network.
