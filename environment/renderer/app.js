@@ -130,7 +130,7 @@ async function pollStatus() {
     ...row('Camera', s.camera),
     ...row('Environment', s.environment || 'none selected', !s.environment),
     ...(s.environment_error ? row('Problem', s.environment_error, true) : []),
-    ...row('Segmentation', seg.available ? `every ${seg.every_n} frame(s), ${seg.inference_ms} ms` : `off — ${seg.error}`, !seg.available),
+    ...row('Matting', seg.available ? `${seg.model}, ${seg.inference_ms} ms` : `off — ${seg.error} (person hidden)`, !seg.available),
     ...row('Output', `${s.fps} FPS · ${s.degrade}`, s.degrade !== 'full'),
     ...row('Stages (ms)', Object.entries(s.timings_ms).map(([k, v]) => `${k} ${v}`).join(' · ')));
   if (!controlsInit) {
@@ -140,6 +140,14 @@ async function pollStatus() {
     $('#col-strength').value = s.colour.strength;
     $('#fx-intensity').value = 1;
     $('#fx-rate').value = 1;
+    $('#fx-blur').value = s.postfx.blur;
+    $('#fx-pixelation').value = s.postfx.pixelation;
+    $('#fx-compression').value = s.postfx.compression;
+    $('#lk-relight').value = s.look.relight;
+    $('#lk-wrap').value = s.look.light_wrap;
+    $('#lk-dof').value = s.look.dof_sigma;
+    $('#lk-decon').checked = s.look.decontaminate;
+    $('#lk-sharp').checked = s.look.match_sharpness;
   }
 }
 
@@ -147,6 +155,14 @@ const setting = body => api('POST', '/api/settings', body).catch(e => alert(e.me
 $('#fx-on').onchange = e => setting({ postfx: { enabled: e.target.checked } });
 $('#fx-intensity').onchange = e => setting({ postfx: { intensity: Number(e.target.value) } });
 $('#fx-rate').onchange = e => setting({ postfx: { event_rate: Number(e.target.value) } });
+for (const [id, key] of [['fx-blur', 'blur'], ['fx-pixelation', 'pixelation'], ['fx-compression', 'compression']]) {
+  $('#' + id).onchange = e => setting({ postfx: { [key]: Number(e.target.value) } });
+}
+for (const [id, key] of [['lk-relight', 'relight'], ['lk-wrap', 'light_wrap'], ['lk-dof', 'dof_sigma']]) {
+  $('#' + id).onchange = e => setting({ look: { [key]: Number(e.target.value) } });
+}
+$('#lk-decon').onchange = e => setting({ look: { decontaminate: e.target.checked } });
+$('#lk-sharp').onchange = e => setting({ look: { match_sharpness: e.target.checked } });
 $('#col-on').onchange = e => setting({ colour: { enabled: e.target.checked } });
 $('#col-strength').onchange = e => setting({ colour: { strength: Number(e.target.value) } });
 $('#mv-scale').onchange = e => setting({ render: { movement_scale: Number(e.target.value) } });

@@ -1,19 +1,22 @@
-"""Live pipeline: frame + pose -> background render -> segmentation -> colour match -> composite ->
-post-FX -> virtual camera + preview (spec Fig. 5). Runs on its own thread at the configured rate."""
+"""Live pipeline: frame + pose -> background render -> matting -> decontaminate -> colour match ->
+relight by the room -> lens match -> composite + light wrap -> post-FX -> virtual camera + preview
+(spec Fig. 5). Runs on its own thread at the configured rate; matting runs on its own worker."""
 import threading
 import time
 
 import cv2
 import numpy as np
 
-from host.compositing import ColourMatcher, composite
+from host.compositing import ColourMatcher, composite, decontaminate, light_wrap, match_sharpness
 from host.obs import VirtualCameraOutput
 from host.postfx import PostFX
+from host.relight import relight
 from host.render import EnvironmentRenderer
 from host.segmentation import Segmentation
 
-# CPU overload ladder (spec §15): drop optional work before touching core compositing
-DEGRADE_STEPS = ("full", "no post-fx", "no colour match", "segment every 4th frame")
+# CPU overload ladder (spec §15): drop optional work before touching core compositing; the shared
+# post-FX texture goes last because without it the person looks pasted on
+DEGRADE_STEPS = ("full", "no relight", "no lens match", "post-fx blur only")
 CAMERA_HOLD_NS = 500e6
 
 
@@ -31,12 +34,13 @@ def fit(frame, width, height):
 
 
 class Pipeline:
-    def __init__(self, cfg, lib, inputs, segmenter_factory=None, camera_factory=None):
+    def __init__(self, cfg, lib, inputs, segmenter_factory=None, camera_factory=None, threaded_matting=True):
         self.cfg, self.lib, self.inputs = cfg, lib, inputs
         v = cfg["video"]
         self.size, self.fps = (v["width"], v["height"]), v["fps"]
         seg_kw = {} if segmenter_factory is None else {"segmenter_factory": segmenter_factory}
-        self.seg = Segmentation(cfg["segmentation"], **seg_kw)
+        self.seg = Segmentation(cfg["segmentation"], threaded=threaded_matting, **seg_kw)
+        self.look = dict(cfg["look"])
         self.colour = ColourMatcher(cfg["colour"]["strength"])
         self.colour_enabled = cfg["colour"]["enabled"]
         self.postfx = PostFX(cfg["postfx"])
@@ -73,6 +77,11 @@ class Pipeline:
         if "colour" in body:
             self.colour_enabled = bool(body["colour"].get("enabled", self.colour_enabled))
             self.colour.strength = float(body["colour"].get("strength", self.colour.strength))
+        if "look" in body:
+            unknown = set(body["look"]) - set(self.look)
+            if unknown:
+                raise ValueError(f"unknown look settings {sorted(unknown)}")
+            self.look.update(body["look"])
         if "render" in body:
             p = self.inputs.poses
             p.movement_scale = float(body["render"].get("movement_scale", p.movement_scale))
@@ -117,7 +126,6 @@ class Pipeline:
             self.degrade, self._over = self.degrade + 1, 0
         elif self._under >= 90 and self.degrade > 0:
             self.degrade, self._under = self.degrade - 1, 0
-        self.seg.set_every_n(4 if self.degrade >= 3 else self.cfg["segmentation"]["every_n_frames"])
 
     def step(self, now_ns=None):
         now = time.monotonic_ns() if now_ns is None else now_ns
@@ -139,21 +147,50 @@ class Pipeline:
             bg = np.full((h, w, 3), 48, np.uint8)
         tm["render"] = time.perf_counter() - t
 
+        lk = self.look
+        if lk["dof_sigma"] > 0:  # the room is behind the focus plane: slightly defocused like a real lens
+            bg = cv2.GaussianBlur(bg, (0, 0), lk["dof_sigma"])
         out = bg
-        if self._last_cam is not None:
+        if got is not None:
             t = time.perf_counter()
-            cam, valid = fit(self._last_cam[1], w, h)
-            alpha = self.seg(cam, now) * valid
+            cam, valid = fit(got[1], w, h)
+            self.seg.submit(cam, got[0], valid)
             tm["segment"] = time.perf_counter() - t
+        res = self.seg.result(now, (h, w, 3)) if self._last_cam is not None else None
+        if res is not None:  # matte + the exact frame it came from; no matte -> no person, never the real room
             t = time.perf_counter()
-            if self.colour_enabled and self.degrade < 2:
-                cam = self.colour(cam, alpha, bg)
+            cam, alpha = res
+            # person-layer work only inside the person's bounding box (+margin for blurs)
+            x, y, bw, bh = cv2.boundingRect((alpha > 0.002).astype(np.uint8))
+            if bw and bh:
+                m = 24
+                x0, y0, x1, y1 = max(x - m, 0), max(y - m, 0), min(x + bw + m, w), min(y + bh + m, h)
+                c, a, b = cam[y0:y1, x0:x1], alpha[y0:y1, x0:x1], bg[y0:y1, x0:x1]
+                # grade at half size: the lens match softens the person to the room's sharpness anyway,
+                # so the detail lost here would be blurred away (composite still uses the full matte)
+                full = c.shape[1::-1]
+                half = lambda im: cv2.resize(im, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+                c, a, b = half(c), half(a), half(b)
+                if lk["decontaminate"]:
+                    c = decontaminate(c, a)
+                if self.colour_enabled:
+                    c = self.colour(c, a, bg)
+                if renderer is not None and self.degrade < 1:
+                    c = relight(c, a, renderer.cam_to_room(rot), renderer.room_light(trans), lk["relight"])
+                if lk["match_sharpness"] and self.degrade < 2:
+                    c = match_sharpness(c, a, b)
+                cam = cam.copy()
+                cam[y0:y1, x0:x1] = cv2.resize(c, full, interpolation=cv2.INTER_LINEAR)
             out = composite(cam, bg, alpha)
+            if self.degrade < 2:
+                out = light_wrap(out, alpha, bg, lk["light_wrap"])
             tm["composite"] = time.perf_counter() - t
-        if self.degrade < 1:
-            t = time.perf_counter()
+        t = time.perf_counter()
+        if self.degrade < 3:
             out = self.postfx.apply(out, now / 1e9)  # after compositing: one shared texture (spec §11)
-            tm["postfx"] = time.perf_counter() - t
+        elif self.postfx.cfg["enabled"] and self.postfx.cfg.get("blur", 0) > 0.3:
+            out = cv2.GaussianBlur(out, (0, 0), self.postfx.cfg["blur"])  # overloaded: keep the shared lens softness
+        tm["postfx"] = time.perf_counter() - t
         t = time.perf_counter()
         self.output.send(out)
         self.preview_jpeg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
@@ -169,8 +206,9 @@ class Pipeline:
             "camera": "live" if self._last_cam is not None else "none",
             "phone": {k: ph[k] for k in ("connected", "device", "pose_source", "frames", "poses", "rejected")},
             "tracking": self.inputs.poses.state, "dropped_frames": self.inputs.frames.dropped,
-            "segmentation": {"available": self.seg.available, "error": self.seg.error,
-                             "every_n": self.seg.every_n, "inference_ms": round(self.seg.inference_ms, 1)},
+            "segmentation": {"available": self.seg.available, "model": self.seg.model, "error": self.seg.error,
+                             "inference_ms": round(self.seg.inference_ms, 1)},
+            "look": self.look,
             "virtual_camera": self.output.status(),
             "postfx": self.postfx.status(), "colour": {"enabled": self.colour_enabled, "strength": self.colour.strength},
             "degrade": DEGRADE_STEPS[self.degrade], "fps": round(self.out_fps, 1), "timings_ms": self.timings,

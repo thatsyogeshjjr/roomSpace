@@ -43,7 +43,8 @@ def pipe(tmp_path, pano):
     env = lib.add(pano)
     prepare(lib, env, estimator=FakeEstimator())
     inputs = LiveInputs(cfg)
-    p = Pipeline(cfg, lib, inputs, segmenter_factory=lambda: centre_person, camera_factory=FakeCam)
+    p = Pipeline(cfg, lib, inputs, segmenter_factory=lambda: centre_person, camera_factory=FakeCam,
+                 threaded_matting=False)
     p.output.start()
     p.select(env)
     return p
@@ -56,7 +57,7 @@ def test_full_frame_path_reaches_virtual_camera(pipe):
     out = pipe.step(now)
     assert out.shape == (180, 320, 3)
     assert pipe.output._cam.frames[-1] is out and pipe.preview_jpeg
-    assert out[150, 160].mean() > 180          # person region shows the (bright) camera
+    assert out[150, 160].mean() > 150          # person region shows the (bright) camera
     s = pipe.status()
     assert s["camera"] == "live" and s["virtual_camera"]["active"] and set(s["timings_ms"]) >= {"render", "segment"}
 
@@ -76,7 +77,7 @@ def test_broken_environment_keeps_previous(pipe, tmp_path):
 def test_overload_ladder_drops_optional_work_first(pipe):
     for _ in range(15 * 3):
         pipe._adapt(1.0, 1 / 15)
-    assert DEGRADE_STEPS[pipe.degrade] == "segment every 4th frame" and pipe.seg.every_n == 4
+    assert DEGRADE_STEPS[pipe.degrade] == "post-fx blur only"
     for _ in range(90 * 3):
         pipe._adapt(0.001, 1 / 15)
     assert pipe.degrade == 0
