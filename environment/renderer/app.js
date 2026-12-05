@@ -109,5 +109,51 @@ document.body.addEventListener('drop', e => {
   [...e.dataTransfer.files].forEach(f => importFile(f));
 });
 
+// --- live output panel (present when the host runs the live pipeline) -------------------------
+let controlsInit = false;
+
+function row(dt, dd, bad = false) {
+  return [el('dt', { textContent: dt }), el('dd', { textContent: dd, className: bad ? 'bad' : '' })];
+}
+
+async function pollStatus() {
+  let s;
+  try { s = await api('GET', '/api/status'); } catch { return; } // library-only host: no live panel
+  $('#live').hidden = false;
+  if (!$('#preview').src) $('#preview').src = '/preview.mjpg';
+  const vc = s.virtual_camera, ph = s.phone, seg = s.segmentation;
+  $('#live-status').replaceChildren(
+    ...row('Virtual camera', vc.active ? `active — ${vc.device}` : (vc.error || 'off'), !vc.active),
+    ...row('Phone', ph.connected ? `${ph.device || 'connected'} (${ph.pose_source || '?'})` : 'not connected', !ph.connected),
+    ...row('Session token', s.session_token),
+    ...row('Tracking', s.tracking, s.tracking !== 'tracking'),
+    ...row('Camera', s.camera),
+    ...row('Environment', s.environment || 'none selected', !s.environment),
+    ...(s.environment_error ? row('Problem', s.environment_error, true) : []),
+    ...row('Segmentation', seg.available ? `every ${seg.every_n} frame(s), ${seg.inference_ms} ms` : `off — ${seg.error}`, !seg.available),
+    ...row('Output', `${s.fps} FPS · ${s.degrade}`, s.degrade !== 'full'),
+    ...row('Stages (ms)', Object.entries(s.timings_ms).map(([k, v]) => `${k} ${v}`).join(' · ')));
+  if (!controlsInit) {
+    controlsInit = true;
+    $('#fx-on').checked = s.postfx.enabled;
+    $('#col-on').checked = s.colour.enabled;
+    $('#col-strength').value = s.colour.strength;
+    $('#fx-intensity').value = 1;
+    $('#fx-rate').value = 1;
+  }
+}
+
+const setting = body => api('POST', '/api/settings', body).catch(e => alert(e.message));
+$('#fx-on').onchange = e => setting({ postfx: { enabled: e.target.checked } });
+$('#fx-intensity').onchange = e => setting({ postfx: { intensity: Number(e.target.value) } });
+$('#fx-rate').onchange = e => setting({ postfx: { event_rate: Number(e.target.value) } });
+$('#col-on').onchange = e => setting({ colour: { enabled: e.target.checked } });
+$('#col-strength').onchange = e => setting({ colour: { strength: Number(e.target.value) } });
+$('#mv-scale').onchange = e => setting({ render: { movement_scale: Number(e.target.value) } });
+$('#recenter').onclick = () => api('POST', '/api/recenter');
+$('#vcam').onclick = () => api('POST', '/api/virtual-camera/start').then(pollStatus);
+
 refresh();
+pollStatus();
+setInterval(pollStatus, 1000);
 export { viewer };
