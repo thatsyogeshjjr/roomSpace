@@ -51,6 +51,7 @@ def q_to_mat(q):
 IDENTITY = np.array([0.0, 0.0, 0.0, 1.0])
 # Android rotation-vector world is ENU (x east, y north, z up); renderer is y up, -z forward (north)
 _ENU_TO_RENDERER = q_axis_angle([1, 0, 0], -np.pi / 2)
+_FLIP_Y = q_axis_angle([0, 1, 0], np.pi)
 
 
 def to_renderer(q, frame):
@@ -61,6 +62,8 @@ def to_renderer(q, frame):
         return q
     if frame == "android_rotvec":  # device axes == back-camera axes in portrait (camera looks -Z)
         return q_mul(_ENU_TO_RENDERER, q)
+    if frame == "android_rotvec_front":  # selfie camera looks out of the screen (+Z): turn 180 deg about device Y
+        return q_mul(_ENU_TO_RENDERER, q_mul(q, _FLIP_Y))
     raise ValueError(f"unknown coordinate frame {frame!r}")
 
 
@@ -138,7 +141,7 @@ class PoseTracker:
 
     def add(self, host_ns, q, p, state, frame):
         q = to_renderer(q, frame)
-        if frame == "android_rotvec":
+        if frame.startswith("android_rotvec"):
             p = None  # IMU-only: never integrate acceleration into translation (spec §8.2)
         with self._lock:
             self.state = state

@@ -19,7 +19,7 @@ class CameraXSource(private val context: Context, private val owner: LifecycleOw
     private val executor = Executors.newSingleThreadExecutor()
     private var provider: ProcessCameraProvider? = null
 
-    fun start(width: Int, height: Int, onFrame: (timestampNs: Long, jpeg: ByteArray) -> Unit) {
+    fun start(width: Int, height: Int, front: Boolean, onFrame: (timestampNs: Long, jpeg: ByteArray) -> Unit) {
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             val p = future.get()
@@ -40,7 +40,9 @@ class CameraXSource(private val context: Context, private val owner: LifecycleOw
                 }
             }
             p.unbindAll()
-            p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
+            // front frames are not mirrored here, which is what the other side of a call should see
+            val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+            p.bindToLifecycle(owner, selector, analysis)
         }, ContextCompat.getMainExecutor(context))
     }
 

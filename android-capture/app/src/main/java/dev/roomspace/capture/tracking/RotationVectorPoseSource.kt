@@ -10,8 +10,9 @@ import android.hardware.SensorManager
  * estimated from the accelerometer: integrated drift grows too fast (spec §8.2).
  * GAME_ROTATION_VECTOR avoids magnetometer jumps; heading is arbitrary and fixed by host recentering.
  */
-class RotationVectorPoseSource(private val sensors: SensorManager) : PoseSource, SensorEventListener {
-    override val name = "android_rotvec"
+class RotationVectorPoseSource(private val sensors: SensorManager, front: Boolean = false) : PoseSource, SensorEventListener {
+    // the host turns the view 180 deg for the selfie camera, which looks out of the screen
+    override val name = if (front) "android_rotvec_front" else "android_rotvec"
     private var onPose: ((PoseSample) -> Unit)? = null
 
     override fun start(onPose: (PoseSample) -> Unit) {

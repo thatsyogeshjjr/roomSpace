@@ -3,7 +3,7 @@
 Phone protocol over WebSocket /ws/phone?token=<session token>:
   binary message: 8-byte little-endian sender monotonic timestamp (ns) + JPEG bytes
   text message:   {"type": "pose", "t": ns, "q": [x, y, z, w], "p": [x, y, z] | null,
-                   "state": "tracking" | "paused" | "lost", "frame": "arcore" | "android_rotvec"}
+                   "state": "tracking" | "paused" | "lost", "frame": "arcore" | "android_rotvec" | "android_rotvec_front"}
                   {"type": "hello", "device": "...", "pose_source": "..."}
 The host answers {"type": "status", ...} once per second so the phone can show the host's view.
 """
@@ -21,7 +21,7 @@ from aiohttp import WSMsgType, web
 from host.sync import ClockSync, FrameBuffer, PoseTracker
 
 POSE_STATES = {"tracking", "paused", "lost"}
-POSE_FRAMES = {"arcore", "android_rotvec"}
+POSE_FRAMES = {"arcore", "android_rotvec", "android_rotvec_front"}
 
 
 class LiveInputs:

@@ -65,3 +65,13 @@ def test_rotvec_ignores_translation():
 def yaw_of_mat(r):
     f = r @ [0, 0, -1]
     return np.arctan2(-f[0], -f[2])
+
+
+def test_selfie_camera_looks_opposite_to_back_camera():
+    # phone upright facing north: back camera looks north, the selfie camera looks south (behind the user)
+    q_dev = q_axis_angle([1, 0, 0], np.pi / 2)
+    back = q_to_mat(to_renderer(q_dev, "android_rotvec")) @ [0, 0, -1]
+    front = q_to_mat(to_renderer(q_dev, "android_rotvec_front")) @ [0, 0, -1]
+    assert np.allclose(front, -back, atol=1e-9)
+    up = q_to_mat(to_renderer(q_dev, "android_rotvec_front")) @ [0, 1, 0]
+    assert np.allclose(up, [0, 1, 0], atol=1e-9)  # still upright

@@ -15,3 +15,6 @@ android-capture/app/build/
 android-capture/local.properties
 android-capture/.idea/
 *.iml
+android-capture/keystore/
+android-capture/keystore.properties
+dist/
