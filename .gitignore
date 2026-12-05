@@ -18,3 +18,5 @@ android-capture/.idea/
 android-capture/keystore/
 android-capture/keystore.properties
 dist/
+# Intel graphics compiler self-check log, written by the GPU driver during OpenVINO kernel builds
+kernel.errors.txt
