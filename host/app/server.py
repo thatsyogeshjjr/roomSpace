@@ -2,12 +2,14 @@
 
 Bound to 127.0.0.1 unless the user opts into LAN access (spec §16).
 """
+import asyncio
 import tempfile
 from pathlib import Path
 
 from aiohttp import web
 
 from environment.importer import Duplicate, ImportFailed
+from host.ingest import phone_handler
 
 RENDERER = Path(__file__).resolve().parents[2] / "environment" / "renderer"
 MAX_UPLOAD = 200 * 1024 * 1024
@@ -18,8 +20,21 @@ def _err(status, stage, message):
     return web.json_response({"stage": stage, "message": message}, status=status)
 
 
-def make_app(lib, jobs, pipeline=None):
-    app = web.Application(client_max_size=MAX_UPLOAD)
+def _loopback(request):
+    return request.remote in ("127.0.0.1", "::1")
+
+
+@web.middleware
+async def lan_guard(request, handler):
+    """With --lan the phone may connect from the network, but the control UI/API stays loopback-only:
+    no unauthenticated control endpoints on the LAN (spec §16)."""
+    if request.path != "/ws/phone" and not _loopback(request):
+        raise web.HTTPForbidden(text="RoomSpace control is only available from this computer")
+    return await handler(request)
+
+
+def make_app(lib, jobs, pipeline=None, inputs=None):
+    app = web.Application(client_max_size=MAX_UPLOAD, middlewares=[lan_guard])
     r = web.RouteTableDef()
 
     def env_or_404(request):
@@ -115,6 +130,47 @@ def make_app(lib, jobs, pipeline=None):
             raise web.HTTPNotFound()
         return web.FileResponse(target, headers={"Cache-Control": "no-cache"})
 
+    if pipeline is not None:
+        @r.get("/api/status")
+        async def status(_):
+            s = pipeline.status()
+            s["session_token"] = inputs.token  # loopback only (lan_guard), shown so the user can pair the phone
+            return web.json_response(s)
+
+        @r.post("/api/recenter")
+        async def recenter(_):
+            inputs.poses.recenter()
+            return web.json_response({"recentered": True})
+
+        @r.post("/api/settings")
+        async def settings(request):
+            try:
+                pipeline.update_settings(await request.json())
+            except (TypeError, ValueError) as e:
+                return _err(400, "settings", str(e))
+            return web.json_response(pipeline.status())
+
+        @r.post("/api/virtual-camera/start")
+        async def vcam_start(_):
+            pipeline.output.close()
+            pipeline.output.start()
+            return web.json_response(pipeline.output.status())
+
+        @r.get("/preview.mjpg")
+        async def preview(request):
+            resp = web.StreamResponse(headers={"Content-Type": "multipart/x-mixed-replace; boundary=frame",
+                                               "Cache-Control": "no-cache"})
+            await resp.prepare(request)
+            last = -1
+            while True:
+                if pipeline.frame_no != last and pipeline.preview_jpeg is not None:
+                    last, jpg = pipeline.frame_no, pipeline.preview_jpeg
+                    await resp.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                     + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
+                await asyncio.sleep(1 / 30)
+
+    if inputs is not None:
+        app.router.add_get("/ws/phone", phone_handler(inputs))
     app.add_routes(r)
     app.router.add_static("/static", RENDERER)
     return app
