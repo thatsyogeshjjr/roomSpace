@@ -4,7 +4,7 @@
   "video": { "width": 1280, "height": 720, "fps": 15, "source": "phone", "webcam_index": 0 },
   "render": {
     "fov_deg": 70,
-    "render_scale": 0.5,
+    "render_scale": 0.3,
     "parallax_scale": 0.15,
     "max_translation": 0.3,
     "movement_scale": 1.0

@@ -11,6 +11,9 @@ import numpy as np
 import models
 
 MODEL_ID = "selfie_segmenter"
+# the model sees 256x256 anyway; segmenting and refining at this width and upsampling the soft mask
+# costs far less than working at 720p
+WORK_WIDTH = 640
 
 
 class MediaPipeSegmenter:
@@ -107,7 +110,10 @@ class Segmentation:
         if self.segmenter is not None and due:
             try:
                 t0 = time.perf_counter()
-                self._mask = self.refiner(self.segmenter(bgr, now / 1e6))
+                small = bgr if w <= WORK_WIDTH else cv2.resize(bgr, (WORK_WIDTH, round(h * WORK_WIDTH / w)),
+                                                               interpolation=cv2.INTER_AREA)
+                mask = self.refiner(self.segmenter(small, now / 1e6))
+                self._mask = mask if small is bgr else cv2.resize(mask, (w, h), interpolation=cv2.INTER_LINEAR)
                 self.inference_ms = (time.perf_counter() - t0) * 1000
                 self._mask_ns = now
                 self.error = None

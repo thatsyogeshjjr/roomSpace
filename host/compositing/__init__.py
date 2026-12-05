@@ -12,8 +12,8 @@ GAIN_LIMITS = (0.75, 1.3)
 
 def composite(fg, bg, alpha):
     """C = alpha * F + (1 - alpha) * B for 8-bit BGR frames and a float alpha in [0, 1]."""
-    a = alpha[..., None].astype(np.float32)
-    return (fg.astype(np.float32) * a + bg.astype(np.float32) * (1 - a) + 0.5).astype(np.uint8)
+    a = alpha.astype(np.float32)
+    return cv2.blendLinear(fg, bg, a, 1.0 - a)
 
 
 def _stats(lab, weight):
@@ -57,16 +57,18 @@ class ColourMatcher:
             return fg
         fL, fS, fa, fb, fC, fK = self._fg
         bL, bS, ba, bb, bC, bK = self._bg
-        lab = cv2.cvtColor(fg, cv2.COLOR_BGR2LAB).astype(np.float32)
-        L = lab[..., 0]
+        # every adjustment is a 1-D function of one Lab channel, so it is applied as a 256-entry LUT
+        v = np.arange(256, dtype=np.float32)
         contrast = np.clip((bS / fS) ** s, *GAIN_LIMITS)
         exposure = s * np.clip(bL - fL, -40, 40)
-        L = (L - fL) * contrast + fL + exposure
+        L = (v - fL) * contrast + fL + exposure
         # black level: move the graded foreground's 2nd percentile toward the background's, shadows only
         graded_black = (fK - fL) * contrast + fL + exposure
         L += s * np.clip(bK - graded_black, -20, 20) * (1 - L / 255).clip(0, 1) ** 2
         sat = np.clip((bC / fC) ** s, 0.85, 1.15)
-        lab[..., 1] = (lab[..., 1] - 128) * sat + 128 + 0.5 * s * np.clip(ba - fa, -12, 12)
-        lab[..., 2] = (lab[..., 2] - 128) * sat + 128 + 0.5 * s * np.clip(bb - fb, -12, 12)
-        lab[..., 0] = L
-        return cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+        A = (v - 128) * sat + 128 + 0.5 * s * np.clip(ba - fa, -12, 12)
+        B = (v - 128) * sat + 128 + 0.5 * s * np.clip(bb - fb, -12, 12)
+        lut = lambda x: np.clip(x + 0.5, 0, 255).astype(np.uint8)
+        l, a, b = cv2.split(cv2.cvtColor(fg, cv2.COLOR_BGR2LAB))
+        lab = cv2.merge([cv2.LUT(l, lut(L)), cv2.LUT(a, lut(A)), cv2.LUT(b, lut(B))])
+        return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
