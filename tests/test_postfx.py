@@ -7,8 +7,9 @@ FPS = 15
 
 
 def frames(n=1):
-    rng = np.random.default_rng(3)
-    return rng.integers(40, 215, (72, 128, 3), dtype=np.uint8)
+    # smooth, camera-like content (blur on pure noise is not "subtle" by any measure)
+    y, x = np.mgrid[0:72, 0:128]
+    return np.stack([40 + x, 60 + y * 2, 200 - x], -1).astype(np.uint8)
 
 
 def run(fx, seconds, img):
@@ -60,3 +61,18 @@ def test_event_rate_scales_frequency():
     run(slow, 60, img)
     run(fast, 60, img)
     assert len(fast.log) > 2 * len(slow.log)
+
+
+def test_pixelation_and_compression_are_tunable_and_monotonic():
+    img = np.random.default_rng(0).integers(0, 255, (72, 128, 3), dtype=np.uint8)
+    base = dict(config.load()["postfx"], grain=0, chroma_noise=0, blur=0, event_rate=1e-3)
+
+    def diff(**kw):
+        fx = PostFX(dict(base, **kw))
+        fx.apply(img, 0.0)
+        return np.abs(fx.apply(img, 0.05).astype(int) - img).mean()
+
+    assert diff(pixelation=0.2) < diff(pixelation=0.6) < diff(pixelation=1.0)
+    assert diff(compression=0.2) < diff(compression=0.9)
+    blocky = PostFX(dict(base, pixelation=1.0)).apply(img, 0.0)
+    assert (blocky[:24:3, :24:3] == blocky[0, 0]).all()  # 24 px blocks are flat

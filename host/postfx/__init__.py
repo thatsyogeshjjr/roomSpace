@@ -114,13 +114,19 @@ class PostFX:
             s = 1 - 0.6 * env["dip"] * min(k, 1)
             small = cv2.resize(out, (max(int(w * s), 16), max(int(h * s), 9)), interpolation=cv2.INTER_AREA)
             out = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
-        sigma = k * (soft + 2.0 * env["blur"] + 1.2 * env["dip"])
+        pix = float(np.clip(c.get("pixelation", 0.0), 0, 1))
+        if pix > 0:  # tunable mosaic: 0 -> off, 1 -> 24 px blocks
+            block = 1 + pix * 23
+            small = cv2.resize(out, (max(int(w / block), 1), max(int(h / block), 1)), interpolation=cv2.INTER_AREA)
+            out = cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
+        sigma = k * (c.get("blur", 0.0) + soft + 2.0 * env["blur"] + 1.2 * env["dip"])
         motion = next((e for e in self.events if e["kind"] == "blur" and e["motion"] and self._envelope(e, t) > 0.3), None)
         if motion is not None:
             out = cv2.filter2D(out, -1, MOTION_KERNELS[motion["motion_len"]])
         elif sigma > 0.3:
             out = cv2.GaussianBlur(out, (0, 0), sigma)
-        comp = max(env["compression"], env["dip"]) * min(k, 1)
+        # constant tunable compression plus the transient events, whichever is stronger
+        comp = max(float(np.clip(c.get("compression", 0.0), 0, 1)), max(env["compression"], env["dip"]) * min(k, 1))
         if comp > 0.05:  # compression-like blocking/ringing via a real JPEG round trip
             q = int(np.clip(90 - 75 * comp, 8, 95))
             out = cv2.imdecode(cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, q])[1], cv2.IMREAD_COLOR)
@@ -135,4 +141,5 @@ class PostFX:
 
     def status(self):
         return {"enabled": self.cfg["enabled"], "active": sorted({e["kind"] for e in self.events}),
-                "events_started": len(self.log)}
+                "events_started": len(self.log),
+                **{k: self.cfg.get(k, 0.0) for k in ("blur", "pixelation", "compression", "intensity", "event_rate")}}
