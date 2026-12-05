@@ -97,7 +97,9 @@ class ClockSync:
 
 
 class FrameBuffer:
-    """Bounded jitter buffer: keeps at most `size` frames and never returns one older than max_age."""
+    """Bounded jitter buffer: keeps at most `size` frames and never returns one that has waited on this
+    host longer than max_age. Waiting is measured from receipt, not capture: network delay makes the
+    newest frame look old by capture time, and dropping it would only leave a gap with nothing newer."""
 
     def __init__(self, size=4, max_age_ms=250):
         self._q = deque(maxlen=size)
@@ -105,11 +107,11 @@ class FrameBuffer:
         self.dropped = 0
         self._lock = threading.Lock()
 
-    def push(self, host_ts_ns, frame):
+    def push(self, host_ts_ns, frame, received_ns=None):
         with self._lock:
             if len(self._q) == self._q.maxlen:
                 self.dropped += 1
-            self._q.append((host_ts_ns, frame))
+            self._q.append((host_ts_ns, frame, host_ts_ns if received_ns is None else received_ns))
 
     def latest(self, now_ns=None):
         """Newest fresh frame as (host_ts_ns, frame), dropping everything older; None if all stale."""
@@ -117,10 +119,10 @@ class FrameBuffer:
         with self._lock:
             if not self._q:
                 return None
-            ts, frame = self._q[-1]
+            ts, frame, received = self._q[-1]
             self.dropped += len(self._q) - 1
             self._q.clear()
-        if now - ts > self.max_age_ns:
+        if now - received > self.max_age_ns:
             self.dropped += 1
             return None
         return ts, frame

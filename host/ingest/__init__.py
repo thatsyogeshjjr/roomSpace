@@ -83,7 +83,7 @@ def phone_handler(inputs):
                         ts, img = await asyncio.to_thread(decode_frame, msg.data)
                         now = time.monotonic_ns()
                         inputs.clock.observe(ts, now)
-                        inputs.frames.push(inputs.clock.to_host(ts), img)
+                        inputs.frames.push(inputs.clock.to_host(ts), img, now)
                         ph["frames"] += 1
                         ph["last_frame_ns"] = now
                     elif msg.type == WSMsgType.TEXT:

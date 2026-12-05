@@ -75,3 +75,12 @@ def test_selfie_camera_looks_opposite_to_back_camera():
     assert np.allclose(front, -back, atol=1e-9)
     up = q_to_mat(to_renderer(q_dev, "android_rotvec_front")) @ [0, 1, 0]
     assert np.allclose(up, [0, 1, 0], atol=1e-9)  # still upright
+
+
+def test_network_delay_does_not_make_the_newest_frame_stale():
+    fb = FrameBuffer(size=3, max_age_ms=100)
+    # captured 400 ms ago (slow Wi-Fi) but received just now: it is the newest frame there is
+    fb.push(0, "late", received_ns=400 * MS)
+    assert fb.latest(now_ns=410 * MS) == (0, "late")
+    fb.push(0, "waited", received_ns=400 * MS)
+    assert fb.latest(now_ns=600 * MS) is None  # sat on this host too long: drop
