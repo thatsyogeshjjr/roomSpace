@@ -6,6 +6,8 @@ import asyncio
 import tempfile
 from pathlib import Path
 
+import cv2
+import numpy as np
 from aiohttp import web
 
 from environment.importer import Duplicate, ImportFailed
@@ -149,6 +151,18 @@ def make_app(lib, jobs, pipeline=None, inputs=None):
             except (TypeError, ValueError) as e:
                 return _err(400, "settings", str(e))
             return web.json_response(pipeline.status())
+
+        @r.post("/api/person-photo")
+        async def person_photo(request):
+            upload = (await request.post()).get("file")
+            if not isinstance(upload, web.FileField):
+                return _err(400, "upload", "multipart field 'file' is required")
+            photo = cv2.imdecode(np.frombuffer(upload.file.read(), np.uint8), cv2.IMREAD_COLOR)
+            try:
+                await asyncio.to_thread(pipeline.set_reference, photo, True)
+            except ValueError as e:
+                return _err(400, "person-photo", str(e))
+            return web.json_response(pipeline.status()["segmentation"])
 
         @r.post("/api/virtual-camera/start")
         async def vcam_start(_):

@@ -130,8 +130,10 @@ async function pollStatus() {
     ...row('Camera', s.camera),
     ...row('Environment', s.environment || 'none selected', !s.environment),
     ...(s.environment_error ? row('Problem', s.environment_error, true) : []),
-    ...row('Matting', seg.available ? `${seg.model}, ${seg.inference_ms} ms` : `off — ${seg.error} (person hidden)`, !seg.available),
-    ...row('Output', `${s.fps} FPS · ${s.degrade}`, s.degrade !== 'full'),
+    ...row('Matting', seg.available ? `${seg.model}, ${seg.inference_ms} ms${seg.frozen ? ' · nobody in view: frozen on last frame' : ''}`
+      : `off — ${seg.error} (person hidden)`, !seg.available),
+    ...row('Face guard', seg.face_guard || 'off (run python -m models.fetch)', !seg.face_guard),
+    ...row('Output', `${s.output_size.join('×')} · ${s.fps} FPS · ${s.degrade} · motion ${s.motion}`, s.degrade !== 'full'),
     ...row('Stages (ms)', Object.entries(s.timings_ms).map(([k, v]) => `${k} ${v}`).join(' · ')));
   if (!controlsInit) {
     controlsInit = true;
@@ -143,6 +145,8 @@ async function pollStatus() {
     $('#fx-blur').value = s.postfx.blur;
     $('#fx-pixelation').value = s.postfx.pixelation;
     $('#fx-compression').value = s.postfx.compression;
+    $('#fx-motion-pix').value = s.postfx.motion_pixelation;
+    $('#fx-motion-blur').value = s.postfx.motion_blur;
     $('#lk-relight').value = s.look.relight;
     $('#lk-wrap').value = s.look.light_wrap;
     $('#lk-dof').value = s.look.dof_sigma;
@@ -155,9 +159,21 @@ const setting = body => api('POST', '/api/settings', body).catch(e => alert(e.me
 $('#fx-on').onchange = e => setting({ postfx: { enabled: e.target.checked } });
 $('#fx-intensity').onchange = e => setting({ postfx: { intensity: Number(e.target.value) } });
 $('#fx-rate').onchange = e => setting({ postfx: { event_rate: Number(e.target.value) } });
-for (const [id, key] of [['fx-blur', 'blur'], ['fx-pixelation', 'pixelation'], ['fx-compression', 'compression']]) {
+for (const [id, key] of [['fx-blur', 'blur'], ['fx-pixelation', 'pixelation'], ['fx-compression', 'compression'],
+                         ['fx-motion-pix', 'motion_pixelation'], ['fx-motion-blur', 'motion_blur']]) {
   $('#' + id).onchange = e => setting({ postfx: { [key]: Number(e.target.value) } });
 }
+$('#person-photo').onchange = async e => {
+  const form = new FormData();
+  form.append('file', e.target.files[0]);
+  $('#person-msg').textContent = 'learning…';
+  try {
+    await api('POST', '/api/person-photo', form);
+    $('#person-msg').textContent = 'Learnt your head shape and colours from the photo.';
+  } catch (err) {
+    $('#person-msg').textContent = `Could not use that photo: ${err.message}`;
+  }
+};
 for (const [id, key] of [['lk-relight', 'relight'], ['lk-wrap', 'light_wrap'], ['lk-dof', 'dof_sigma']]) {
   $('#' + id).onchange = e => setting({ look: { [key]: Number(e.target.value) } });
 }

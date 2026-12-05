@@ -83,11 +83,21 @@ otherwise the same orientation-only path. Translation is never integrated from t
   frame it was computed from, the matte shrinks instantly when you move, its edge is choked slightly and
   edge colours are rebuilt from the person's interior, so the real room does not show around you. With no
   fresh matte the person is hidden rather than shown with the real background.
+- **Nobody in view:** when the matte finds no one (you stepped out), the output freezes on the last
+  frame you were in, until you are back.
+- **Face never cut off:** a face detector (YuNet) forces the face into the matte. Upload a photo of
+  yourself under *Person* in the Live output panel (saved as `person_reference.jpg`, git-ignored) and the
+  host also learns your head/hair silhouette and colours, restoring hair the model drops wherever the
+  colour looks like your hair and unlike the room next to you.
 - **Room lighting:** the room around the virtual camera (from its current position) becomes spherical-
   harmonic light; the person's shape (from the matte) is shaded by it, so turning toward the window lights
   that side of your face and a red wall tints it.
 - **One lens:** background depth-of-field blur, foreground softened to the room's sharpness, light wrap at
   the edges, then shared post-FX (lens blur, grain, optional pixelation/compression, rare events).
+  Movement in the camera image (you or the phone) pushes pixelation and blur up for ~0.5 s, like a call's
+  encoder smearing fast motion (`postfx.motion_pixelation`, `postfx.motion_blur`).
+- **Output size:** with a phone connected the virtual camera takes the phone's frame size (portrait stays
+  portrait; `video.match_phone`).
 
 All of these are sliders in the *Live output* panel and keys under `look` / `postfx` in the config.
 

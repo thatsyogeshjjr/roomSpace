@@ -1,7 +1,7 @@
 {
   "server": { "host": "127.0.0.1", "port": 8765 },
   "environments_dir": "environments",
-  "video": { "width": 1280, "height": 720, "fps": 15, "source": "phone", "webcam_index": 0 },
+  "video": { "width": 1280, "height": 720, "fps": 15, "source": "phone", "webcam_index": 0, "match_phone": true },
   "render": {
     "fov_deg": 70,
     "render_scale": 0.3,
@@ -19,7 +19,9 @@
     "feather_px": 3,
     "edge_choke_px": 2,
     "min_fragment_ratio": 0.02,
-    "mask_hold_ms": 1000
+    "mask_hold_ms": 1000,
+    "face_guard": true,
+    "reference_photo": "person_reference.jpg"
   },
   "colour": { "enabled": true, "strength": 0.5 },
   "look": { "decontaminate": true, "relight": 0.6, "light_wrap": 0.35, "dof_sigma": 1.2, "match_sharpness": true },
@@ -30,6 +32,8 @@
     "blur": 0.4,
     "pixelation": 0.0,
     "compression": 0.0,
+    "motion_pixelation": 0.35,
+    "motion_blur": 1.5,
     "grain": 0.02,
     "chroma_noise": 0.01,
     "blur_event_ms": [100, 250],

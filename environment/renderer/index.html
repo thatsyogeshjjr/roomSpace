@@ -45,6 +45,14 @@
             <label>lens blur <input type="range" id="fx-blur" min="0" max="3" step="0.1"></label>
             <label>pixelation <input type="range" id="fx-pixelation" min="0" max="1" step="0.05"></label>
             <label>compression <input type="range" id="fx-compression" min="0" max="1" step="0.05"></label>
+            <label>pixelation on movement <input type="range" id="fx-motion-pix" min="0" max="1" step="0.05"></label>
+            <label>blur on movement <input type="range" id="fx-motion-blur" min="0" max="4" step="0.1"></label>
+          </fieldset>
+          <fieldset>
+            <legend>Person</legend>
+            <label>photo of you (keeps your whole head in frame)
+              <input type="file" id="person-photo" accept="image/jpeg,image/png"></label>
+            <p id="person-msg" class="muted" role="status"></p>
           </fieldset>
           <fieldset>
             <legend>Blend into the room</legend>

@@ -38,7 +38,8 @@ def centre_person(bgr, ts_ms):
 @pytest.fixture
 def pipe(tmp_path, pano):
     cfg = config.load()
-    cfg["video"].update(width=320, height=180)
+    cfg["video"].update(width=320, height=180, match_phone=False)
+    cfg["segmentation"].update(face_guard=False, reference_photo=str(tmp_path / "none.jpg"))
     lib = Library(tmp_path)
     env = lib.add(pano)
     prepare(lib, env, estimator=FakeEstimator())
@@ -60,6 +61,30 @@ def test_full_frame_path_reaches_virtual_camera(pipe):
     assert out[150, 160].mean() > 150          # person region shows the (bright) camera
     s = pipe.status()
     assert s["camera"] == "live" and s["virtual_camera"]["active"] and set(s["timings_ms"]) >= {"render", "segment"}
+
+
+def test_output_matches_phone_resolution(pipe):
+    pipe.cfg["video"]["match_phone"] = True
+    now = time.monotonic_ns()
+    pipe.inputs.frames.push(now, np.full((640, 360, 3), 250, np.uint8))  # portrait phone
+    out = pipe.step(now)
+    assert out.shape == (640, 360, 3) and pipe.output._cam.frames[-1].shape == (640, 360, 3)
+    assert pipe.status()["output_size"] == [360, 640] and pipe.renderer.out_size == (360, 640)
+
+
+def test_movement_is_measured_and_decays(pipe):
+    for v in (40, 200, 40):  # big scene change between frames
+        pipe._measure_motion(np.full((180, 320, 3), v, np.uint8))
+    assert pipe.motion > 0.9
+    still = np.full((180, 320, 3), 90, np.uint8)
+    for _ in range(30):
+        pipe._measure_motion(still)
+    assert pipe.motion < 0.05
+
+
+def test_unreadable_reference_photo_is_rejected(pipe):
+    with pytest.raises(ValueError):
+        pipe.set_reference(None)
 
 
 def test_no_camera_shows_environment_only(pipe):

@@ -7,6 +7,7 @@ import time
 import cv2
 import numpy as np
 
+from host import config
 from host.compositing import ColourMatcher, composite, decontaminate, light_wrap, match_sharpness
 from host.obs import VirtualCameraOutput
 from host.postfx import PostFX
@@ -44,7 +45,15 @@ class Pipeline:
         self.colour = ColourMatcher(cfg["colour"]["strength"])
         self.colour_enabled = cfg["colour"]["enabled"]
         self.postfx = PostFX(cfg["postfx"])
+        self._camera_factory = camera_factory
         self.output = VirtualCameraOutput(*self.size, self.fps, cfg["output"]["backend"], camera_factory)
+        self.reference_path = config.ROOT / cfg["segmentation"].get("reference_photo", "person_reference.jpg")
+        if self.reference_path.exists():
+            try:
+                self.set_reference(cv2.imread(str(self.reference_path)))
+            except ValueError as e:
+                self.seg.error = f"reference photo: {e}"
+        self.motion, self._motion_prev = 0.0, None
         self.env_id, self.renderer, self.env_error = None, None, None
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -70,6 +79,34 @@ class Pipeline:
             return
         with self._lock:
             self.env_id, self.renderer, self.env_error = env_id, renderer, None
+
+    def set_reference(self, photo, save=False):
+        """Learn how the person looks from a photo of them; `save` keeps it for the next start."""
+        if photo is None:
+            raise ValueError("not a readable image")
+        self.seg.learn_reference(photo, str(self.reference_path))
+        if save:
+            cv2.imwrite(str(self.reference_path), photo)
+
+    def _match_size(self, size):
+        """Make the output (virtual camera, background, preview) the phone's frame size."""
+        self.size = size
+        was_on = self.output.active
+        self.output.close()
+        self.output = VirtualCameraOutput(*size, self.fps, self.cfg["output"]["backend"], self._camera_factory)
+        if was_on:
+            self.output.start()
+        if self.env_id is not None:
+            self.select(self.env_id)
+
+    def _measure_motion(self, frame):
+        """0-1 movement of the camera image (person or phone), fast attack and ~0.5 s decay."""
+        g = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (64, 36), interpolation=cv2.INTER_AREA).astype(np.int16)
+        if self._motion_prev is not None:
+            diff = float(np.abs(g - self._motion_prev).mean()) / 255
+            level = float(np.clip((diff - 0.01) / 0.06, 0, 1))  # below ~1 % change is sensor noise / JPEG
+            self.motion = max(level, self.motion * 0.85)
+        self._motion_prev = g
 
     def update_settings(self, body):
         if "postfx" in body:
@@ -135,6 +172,11 @@ class Pipeline:
         got = self.inputs.frames.latest(now)
         if got is not None:
             self._last_cam, self._last_cam_at = got, now
+            self._measure_motion(got[1])
+            phone_size = got[1].shape[1::-1]
+            if self.cfg["video"].get("match_phone") and phone_size != self.size:
+                self._match_size(phone_size)
+                w, h = self.size
         elif self._last_cam is not None and now - self._last_cam_at > CAMERA_HOLD_NS:
             self._last_cam = None  # camera gone: show the environment alone
         pose_ts = self._last_cam[0] if self._last_cam else now
@@ -190,9 +232,11 @@ class Pipeline:
             tm["composite"] = time.perf_counter() - t
         t = time.perf_counter()
         if self.degrade < 3:
-            out = self.postfx.apply(out, now / 1e9)  # after compositing: one shared texture (spec §11)
-        elif self.postfx.cfg["enabled"] and self.postfx.cfg.get("blur", 0) > 0.3:
-            out = cv2.GaussianBlur(out, (0, 0), self.postfx.cfg["blur"])  # overloaded: keep the shared lens softness
+            out = self.postfx.apply(out, now / 1e9, self.motion)  # after compositing: one shared texture (spec §11)
+        elif self.postfx.cfg["enabled"]:  # overloaded: keep the shared lens softness (and its motion smear)
+            sigma = self.postfx.cfg.get("blur", 0) + self.postfx.cfg.get("motion_blur", 0) * self.motion
+            if sigma > 0.3:
+                out = cv2.GaussianBlur(out, (0, 0), sigma)
         tm["postfx"] = time.perf_counter() - t
         t = time.perf_counter()
         self.output.send(out)
@@ -210,7 +254,10 @@ class Pipeline:
             "phone": {k: ph[k] for k in ("connected", "device", "pose_source", "frames", "poses", "rejected")},
             "tracking": self.inputs.poses.state, "dropped_frames": self.inputs.frames.dropped,
             "segmentation": {"available": self.seg.available, "model": self.seg.model, "error": self.seg.error,
-                             "inference_ms": round(self.seg.inference_ms, 1)},
+                             "inference_ms": round(self.seg.inference_ms, 1), "frozen": self.seg.frozen,
+                             "face_guard": None if self.seg.guard is None else
+                             ("learnt from photo" if self.seg.guard.template is not None else "face only")},
+            "output_size": list(self.size), "motion": round(self.motion, 2),
             "look": self.look,
             "virtual_camera": self.output.status(),
             "postfx": self.postfx.status(), "colour": {"enabled": self.colour_enabled, "strength": self.colour.strength},

@@ -34,6 +34,8 @@ class EnvironmentRenderer:
         rx = np.array([[1, 0, 0], [0, np.cos(p), -np.sin(p)], [0, np.sin(p), np.cos(p)]])
         self.base = ry @ rx  # environment heading/pitch alignment chosen by the user
         self.out_size = (width, height)
+        if height > width:  # portrait phone: the configured FOV spans the long side, as on a landscape view
+            fov_deg = np.degrees(2 * np.arctan(np.tan(np.radians(fov_deg) / 2) * width / height))
         self.rays = perspective_rays(max(int(width * render_scale), 16), max(int(height * render_scale), 9), fov_deg)
         self._light_dirs = equirect_dirs(64, 32)
         self._light_lat = np.arcsin(self._light_dirs[..., 1])
