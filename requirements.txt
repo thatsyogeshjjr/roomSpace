@@ -9,3 +9,4 @@ Pillow>=10.0
 aiohttp>=3.9
 pyvirtualcam>=0.11
 pytest>=7.4
+openvino>=2024.0      # optional: runs matting on an Intel iGPU; CPU onnxruntime path is used without it

@@ -75,7 +75,11 @@ otherwise the same orientation-only path. Translation is never integrated from t
 
 ## How the person is blended into the room
 
-- **Matting:** MODNet (soft, hair-level alpha) on a worker thread. Each matte is composited with the exact
+- **Matting:** MODNet (soft, hair-level alpha) on a worker thread, on the Intel iGPU via OpenVINO when
+  present (~25-45 ms, 384 px input; falls back to CPU onnxruntime at 288 px). Freshness is judged by when
+  the PC received a frame, not its capture time, so Wi-Fi delay never blanks the person; a matte that
+  suddenly loses most of the person (a model miss) is discarded for up to ~0.5 s and the last good frame
+  stays up. Each matte is composited with the exact
   frame it was computed from, the matte shrinks instantly when you move, its edge is choked slightly and
   edge colours are rebuilt from the person's interior, so the real room does not show around you. With no
   fresh matte the person is hidden rather than shown with the real background.
@@ -118,7 +122,7 @@ environments/<id>/
 | P4 person compositing | done | MODNet matting paired with its frame, decontaminated edges; verified on a sample portrait |
 | P5 lighting + post-FX | done | LUT colour/exposure/black-level match; seeded blur/grain/compression/dip events with bypass |
 | P6 virtual camera | output verified | pyvirtualcam opens *OBS Virtual Camera*; selection inside a conferencing app still needs a manual check |
-| P7 optimisation | done for dev machine | `tools.profile`: ~64 ms/frame at 720p with MODNet + relighting (≈15.6 FPS sustainable, worst case), CPU only |
+| P7 optimisation | done for dev machine | `tools.profile`: ~57 ms/frame at 720p with MODNet on the Iris Xe + relighting (≈17 FPS sustainable, worst case); CPU-only fallback ≈15 FPS |
 
 ## Limitations
 

@@ -1,11 +1,12 @@
 import time
 
+import cv2
 import numpy as np
 import pytest
 
 import models
 from host import config
-from host.segmentation import MaskRefiner, MediaPipeSegmenter, ModNetMatter, Segmentation
+from host.segmentation import MAX_REJECTS, MaskRefiner, MediaPipeSegmenter, ModNetMatter, Segmentation, _openvino_gpu
 
 MS = 1_000_000
 
@@ -97,5 +98,37 @@ def test_mediapipe_runs_on_cpu():
 
 @pytest.mark.skipif(models.weights_path("modnet") is None, reason="weights not fetched")
 def test_modnet_runs_on_cpu():
-    out = ModNetMatter()(np.zeros((360, 640, 3), np.uint8))
-    assert out.shape == (360, 640) and out.dtype == np.float32 and 0 <= out.min() and out.max() <= 1
+    m = ModNetMatter(device="cpu")
+    out = m(np.zeros((360, 640, 3), np.uint8))
+    assert m.device == "cpu" and out.shape == (360, 640) and out.dtype == np.float32 and 0 <= out.min() and out.max() <= 1
+
+
+@pytest.mark.skipif(models.weights_path("modnet") is None or _openvino_gpu() is None, reason="no weights or Intel GPU")
+def test_modnet_gpu_matches_cpu(pano):
+    img = cv2.resize(cv2.imread(str(pano)), (640, 320))
+    cpu, gpu = ModNetMatter(device="cpu"), ModNetMatter(device="gpu", gpu_short_side=288)
+    assert gpu.device == "gpu"
+    a, b = cpu(img), gpu(img)
+    # FP16 on the iGPU: a few ambiguous pixels differ, person/background decisions agree
+    assert np.abs(a - b).mean() < 0.005 and ((a > 0.5) == (b > 0.5)).mean() > 0.99
+
+
+def test_slow_network_does_not_expire_the_matte():
+    seg = Segmentation(dict(config.load()["segmentation"], mask_hold_ms=100), CountingSegmenter, threaded=False)
+    frame = np.zeros((120, 160, 3), np.uint8)
+    seg.submit(frame, 0, submitted_ns=900 * MS)   # captured long ago, handed to matting just now
+    assert seg.result(950 * MS) is not None
+
+
+def test_single_model_misses_keep_the_last_good_person():
+    model = CountingSegmenter()
+    seg = Segmentation(config.load()["segmentation"], lambda: model, threaded=False)
+    good = np.zeros((120, 160, 3), np.uint8)
+    seg.submit(good, 0)
+    blank = lambda bgr, ts: np.zeros(bgr.shape[:2], np.float32)
+    seg.segmenter = blank                                  # model suddenly sees nobody
+    for i in range(1, MAX_REJECTS + 1):
+        seg.submit(np.ones_like(good), i * MS)
+        assert seg.result(i * MS)[0] is good               # misses discarded: no blink
+    seg.submit(np.ones_like(good), 50 * MS)
+    assert seg.result(50 * MS)[1].max() == 0              # still nobody after ~0.5 s: really left

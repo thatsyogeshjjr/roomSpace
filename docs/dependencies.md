@@ -10,6 +10,7 @@ listed separately — check both again before redistributing an installer.
 | Depth inference runtime | onnxruntime (CPU EP) | MIT | — |
 | Depth model | Depth Anything V2 **Small** (ONNX export, `onnx-community/depth-anything-v2-small`) | Apache-2.0 | Small is Apache-2.0; Base/Large are CC-BY-NC-4.0 — do **not** swap in without review |
 | Person matting (default) | MODNet via onnxruntime (`Xenova/modnet` ONNX export) | Apache-2.0 | MODNet weights Apache-2.0; RVM was rejected because it is GPL-3.0 |
+| Optional iGPU inference | OpenVINO (runs MODNet on Intel Iris Xe; CPU onnxruntime path used without it) | Apache-2.0 | — |
 | Person segmentation (fallback) | MediaPipe Tasks `ImageSegmenter` | Apache-2.0 | `selfie_segmenter.tflite`, Apache-2.0 (model card) |
 | Depth mesh / GLB export | trimesh | MIT | replaces Open3D (not needed for a displaced sphere; see ADR-0003) |
 | Image I/O | Pillow | MIT-CMU (HPND) | — |

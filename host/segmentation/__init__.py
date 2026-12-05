@@ -18,30 +18,66 @@ MODEL_ID = "selfie_segmenter"
 MODNET_ID = "modnet"
 # matting and refinement work at this width; the soft matte is upsampled to the frame size
 WORK_WIDTH = 640
+DROPOUT_RATIO = 0.35   # matte coverage below this share of the running average counts as a model miss
+MAX_REJECTS = 6        # ~0.5 s of misses in a row, then accept that the person really left
+
+
+def _openvino_gpu():
+    """OpenVINO Core when an Intel GPU (e.g. Iris Xe) is usable, else None. Optional: CPU is the baseline."""
+    try:
+        import openvino as ov
+        core = ov.Core()
+        return core if "GPU" in core.available_devices else None
+    except Exception:  # noqa: BLE001 - package missing or driver problem: stay on CPU
+        return None
 
 
 class ModNetMatter:
-    """MODNet (Apache-2.0) via onnxruntime CPU: soft portrait alpha in [0, 1], (H, W) float32."""
+    """MODNet (Apache-2.0): soft portrait alpha in [0, 1], (H, W) float32.
 
-    def __init__(self, short_side=288, threads=6):
+    Runs on the Intel iGPU through OpenVINO when available (MODNet 288p: ~24 ms there vs ~62 ms on CPU,
+    and the CPU stays free for compositing), so a larger, more reliable input fits; otherwise
+    onnxruntime on CPU (spec §5.1-7: GPU optional, CPU path required)."""
+
+    def __init__(self, short_side=288, threads=4, device="auto", gpu_short_side=384):
         path = models.weights_path(MODNET_ID)
         if path is None:
             raise RuntimeError(f"{MODNET_ID} weights not found; run: python -m models.fetch")
-        import onnxruntime as ort
-        opts = ort.SessionOptions()
-        # matting runs beside the render/composite thread; an uncapped pool starves it
-        opts.intra_op_num_threads = threads
-        self.session = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
-        self.short_side = short_side
-        self.name = "modnet"
+        self.path, self.name = path, "modnet"
+        self._core = _openvino_gpu() if device in ("auto", "gpu") else None
+        self._compiled = {}
+        if self._core is not None:
+            self.device, self.short_side = "gpu", gpu_short_side
+            # GPU kernels compile once and are cached on disk; warm up the usual 16:9 work size now so
+            # the first seconds of a call do not run without a matte
+            self._core.set_property({"CACHE_DIR": str(models.WEIGHTS / "openvino_cache")})
+            self(np.zeros((360, WORK_WIDTH, 3), np.uint8))
+        else:
+            import onnxruntime as ort
+            opts = ort.SessionOptions()
+            # matting runs beside the render/composite thread; an uncapped pool starves it
+            opts.intra_op_num_threads = threads
+            self.session = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
+            self.device, self.short_side = "cpu", short_side
+
+    def _infer(self, x):
+        if self.device == "cpu":
+            return self.session.run(None, {"input": x})[0]
+        req = self._compiled.get(x.shape)
+        if req is None:  # static shapes compile once per frame size; GPU dynamic shapes are slow
+            m = self._core.read_model(str(self.path))
+            m.reshape({"input": list(x.shape)})
+            req = self._compiled[x.shape] = self._core.compile_model(m, "GPU", {"PERFORMANCE_HINT": "LATENCY"}).create_infer_request()
+        req.infer({0: x})
+        return req.get_output_tensor(0).data
 
     def __call__(self, bgr, ts_ms=None):
         h, w = bgr.shape[:2]
         s = self.short_side / min(h, w)
         size = (max(32, round(w * s / 32) * 32), max(32, round(h * s / 32) * 32))  # model needs /32 dims
         rgb = cv2.cvtColor(cv2.resize(bgr, size, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
-        x = (rgb.astype(np.float32) / 127.5 - 1.0).transpose(2, 0, 1)[None]
-        alpha = self.session.run(None, {"input": x})[0][0, 0]
+        x = np.ascontiguousarray((rgb.astype(np.float32) / 127.5 - 1.0).transpose(2, 0, 1)[None])
+        alpha = np.array(self._infer(x)[0, 0], np.float32)
         return cv2.resize(alpha, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
@@ -79,7 +115,8 @@ def default_factory(cfg):
     def make():
         if cfg.get("model", "modnet") == "modnet":
             try:
-                return ModNetMatter(cfg.get("input_short_side", 288))
+                return ModNetMatter(cfg.get("input_short_side", 288), device=cfg.get("device", "auto"),
+                                    gpu_short_side=cfg.get("gpu_input_short_side", 384))
             except RuntimeError:
                 pass
         return MediaPipeSegmenter()
@@ -134,9 +171,14 @@ class Segmentation:
         except Exception as e:  # noqa: BLE001 - no segmentation means no person layer, not a crash
             self.segmenter, self.error = None, str(e)
         self.model = getattr(self.segmenter, "name", "custom") if self.segmenter else None
+        if getattr(self.segmenter, "device", None):
+            self.model += f" ({self.segmenter.device})"
         self.inference_ms = 0.0
-        self._result = None          # (ts_ns, frame, alpha)
-        self._pending = None         # (ts_ns, frame)
+        self._result = None          # (submitted_ns, frame, alpha)
+        self._pending = None         # (frame, ts_ns, valid, submitted_ns)
+        self._coverage = None        # running person coverage, for the dropout guard
+        self._rejects = 0
+        self.rejected = 0
         self._wake = threading.Event()
         self._lock = threading.Lock()
         self._thread = None
@@ -146,23 +188,43 @@ class Segmentation:
     def available(self):
         return self.segmenter is not None
 
-    def process(self, bgr, now_ns, valid=None):
-        """Matte one frame synchronously and publish (ts, frame, alpha); `valid` masks letterbox bars."""
+    def _dropout(self, raw):
+        """True when a matte suddenly sees far less person than recent ones: a model miss (blur, low light),
+        not the person leaving. Up to MAX_REJECTS in a row are discarded, so the last good frame+matte pair
+        stays up instead of the person blinking out; a real exit is accepted after that."""
+        cov = float((raw > 0.5).mean())
+        if self._coverage and cov < DROPOUT_RATIO * self._coverage and self._rejects < MAX_REJECTS:
+            self._rejects += 1
+            self.rejected += 1
+            return True
+        self._rejects = 0
+        self._coverage = cov if not self._coverage else 0.8 * self._coverage + 0.2 * cov
+        return False
+
+    def process(self, bgr, now_ns, valid=None, submitted_ns=None):
+        """Matte one frame synchronously and publish (frame, alpha); `valid` masks letterbox bars.
+        Freshness is judged by `submitted_ns` (host time), not the frame's capture time."""
         h, w = bgr.shape[:2]
         t0 = time.perf_counter()
         try:
             small = bgr if w <= WORK_WIDTH else cv2.resize(bgr, (WORK_WIDTH, round(h * WORK_WIDTH / w)),
                                                            interpolation=cv2.INTER_AREA)
-            mask = self.refiner(self.segmenter(small, now_ns / 1e6))
+            raw = self.segmenter(small, now_ns / 1e6)
+            if valid is not None:
+                raw = raw * cv2.resize(valid, raw.shape[1::-1], interpolation=cv2.INTER_NEAREST)
+            if self._dropout(raw):
+                return
+            mask = self.refiner(raw)
             alpha = mask if small is bgr else cv2.resize(mask, (w, h), interpolation=cv2.INTER_LINEAR)
             if valid is not None:
                 alpha = alpha * valid
             with self._lock:
-                self._result = (now_ns, bgr, alpha)
+                self._result = (now_ns if submitted_ns is None else submitted_ns, bgr, alpha)
             self.error = None
         except Exception as e:  # noqa: BLE001
             self.error = str(e)
-        self.inference_ms = (time.perf_counter() - t0) * 1000
+        finally:
+            self.inference_ms = (time.perf_counter() - t0) * 1000
 
     def _run(self):
         while True:
@@ -173,18 +235,18 @@ class Segmentation:
             if job is not None:
                 self.process(*job)
 
-    def submit(self, bgr, now_ns, valid=None):
+    def submit(self, bgr, now_ns, valid=None, submitted_ns=None):
         """Offer the newest frame; the worker always mattes the latest one and skips stale ones."""
         if self.segmenter is None:
             return
         if not self.threaded:
-            self.process(bgr, now_ns, valid)
+            self.process(bgr, now_ns, valid, submitted_ns)
             return
         if self._thread is None:
             self._thread = threading.Thread(target=self._run, name="matting", daemon=True)
             self._thread.start()
         with self._lock:
-            self._pending = (bgr, now_ns, valid)
+            self._pending = (bgr, now_ns, valid, submitted_ns)
         self._wake.set()
 
     def result(self, now_ns, shape=None):

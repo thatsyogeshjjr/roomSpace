@@ -53,7 +53,7 @@ class Pipeline:
         self.timings, self.out_fps = {}, 0.0
         self.degrade = 0
         self._over, self._under = 0, 0
-        self._last_cam = None
+        self._last_cam, self._last_cam_at = None, 0
 
     # --- control -----------------------------------------------------------------------------
     def select(self, env_id):
@@ -134,8 +134,8 @@ class Pipeline:
         t = time.perf_counter()
         got = self.inputs.frames.latest(now)
         if got is not None:
-            self._last_cam = got
-        elif self._last_cam is not None and now - self._last_cam[0] > CAMERA_HOLD_NS:
+            self._last_cam, self._last_cam_at = got, now
+        elif self._last_cam is not None and now - self._last_cam_at > CAMERA_HOLD_NS:
             self._last_cam = None  # camera gone: show the environment alone
         pose_ts = self._last_cam[0] if self._last_cam else now
         rot, trans = self.inputs.poses.at(pose_ts)
@@ -154,7 +154,7 @@ class Pipeline:
         if got is not None:
             t = time.perf_counter()
             cam, valid = fit(got[1], w, h)
-            self.seg.submit(cam, got[0], valid)
+            self.seg.submit(cam, got[0], valid, now)
             tm["segment"] = time.perf_counter() - t
         res = self.seg.result(now, (h, w, 3)) if self._last_cam is not None else None
         if res is not None:  # matte + the exact frame it came from; no matte -> no person, never the real room
@@ -174,16 +174,19 @@ class Pipeline:
                 if lk["decontaminate"]:
                     c = decontaminate(c, a)
                 if self.colour_enabled:
-                    c = self.colour(c, a, bg)
+                    c = self.colour(c, a, b)  # grade toward the room right behind the person
                 if renderer is not None and self.degrade < 1:
                     c = relight(c, a, renderer.cam_to_room(rot), renderer.room_light(trans), lk["relight"])
                 if lk["match_sharpness"] and self.degrade < 2:
                     c = match_sharpness(c, a, b)
-                cam = cam.copy()
-                cam[y0:y1, x0:x1] = cv2.resize(c, full, interpolation=cv2.INTER_LINEAR)
-            out = composite(cam, bg, alpha)
-            if self.degrade < 2:
-                out = light_wrap(out, alpha, bg, lk["light_wrap"])
+                c = cv2.resize(c, full, interpolation=cv2.INTER_LINEAR)
+                # blend and light wrap only touch pixels inside the box (alpha is 0 outside it)
+                a, b = alpha[y0:y1, x0:x1], bg[y0:y1, x0:x1]
+                roi = composite(c, b, a)
+                if self.degrade < 2:
+                    roi = light_wrap(roi, a, b, lk["light_wrap"])
+                out = bg.copy()
+                out[y0:y1, x0:x1] = roi
             tm["composite"] = time.perf_counter() - t
         t = time.perf_counter()
         if self.degrade < 3:
