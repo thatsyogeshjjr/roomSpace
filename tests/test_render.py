@@ -46,3 +46,11 @@ def test_without_depth_translation_is_ignored(tmp_path, pano):
     r = EnvironmentRenderer(lib.path(env), 320, 180)
     assert not r.has_depth
     assert np.array_equal(r.render(), r.render(t=np.array([0.2, 0, 0])))
+
+
+def test_room_light_depends_on_location(envs):
+    lib, env = envs
+    r = EnvironmentRenderer(lib.path(env), 320, 180)
+    here, moved = r.room_light(), r.room_light(np.array([0.25, 0, 0]))
+    assert here.shape == (9, 3) and not np.allclose(here, moved)
+    assert r.room_light(np.array([0.25, 0, 0])) is moved  # cached while the position is unchanged

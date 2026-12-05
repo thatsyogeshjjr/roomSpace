@@ -11,7 +11,8 @@ import cv2
 import numpy as np
 
 from environment.depth import R_MAX, read_png16
-from environment.projection import perspective_rays, sample_equirect
+from environment.projection import equirect_dirs, perspective_rays, sample_equirect
+from host.relight import sh_project
 
 DEPTH_SAMPLE_WIDTH = 512
 
@@ -34,19 +35,38 @@ class EnvironmentRenderer:
         self.base = ry @ rx  # environment heading/pitch alignment chosen by the user
         self.out_size = (width, height)
         self.rays = perspective_rays(max(int(width * render_scale), 16), max(int(height * render_scale), 9), fov_deg)
+        self._light_dirs = equirect_dirs(64, 32)
+        self._light_lat = np.arcsin(self._light_dirs[..., 1])
+        self._light, self._light_key = None, None
 
     @property
     def has_depth(self):
         return self.radius is not None
 
-    def render(self, rot=np.eye(3), t=np.zeros(3)):
-        d = self.rays @ (self.base @ rot).T.astype(np.float32)
+    def _from(self, d, t):
+        """Panorama lookup directions for rays d leaving position t (identity without depth/translation)."""
         if self.has_depth and np.linalg.norm(t) > 1e-6:
             t = np.asarray(t, np.float32)
             q = d
             for _ in range(2):
                 # q need not be unit length: sampling only uses its direction
                 q = t + sample_equirect(self.radius, q)[..., None] * d
-            d = q
-        img = sample_equirect(self.pano, d)
+            return q
+        return d
+
+    def cam_to_room(self, rot=np.eye(3)):
+        return self.base @ rot
+
+    def render(self, rot=np.eye(3), t=np.zeros(3)):
+        d = self.rays @ self.cam_to_room(rot).T.astype(np.float32)
+        img = sample_equirect(self.pano, self._from(d, t))
         return cv2.resize(img, self.out_size, interpolation=cv2.INTER_LINEAR)
+
+    def room_light(self, t=np.zeros(3)):
+        """SH irradiance of the room as seen from position t, so lighting follows the camera's location."""
+        key = tuple(np.round(np.asarray(t, float), 2))
+        if key != self._light_key:
+            d = self._light_dirs
+            lin = (sample_equirect(self.pano, self._from(d, t)).astype(np.float32) / 255) ** 2.2
+            self._light, self._light_key = sh_project(lin, d, self._light_lat), key
+        return self._light
