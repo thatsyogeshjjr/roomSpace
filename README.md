@@ -20,7 +20,7 @@ environments/<id>  ◀── import + cubemap + depth + GLB (offline job)   segm
 ```
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python -m models.fetch        # Depth Anything V2 Small (Apache-2.0) + selfie segmenter
+.venv\Scripts\python -m models.fetch        # Depth Anything V2 Small, MODNet matting, MediaPipe fallback (all Apache-2.0)
 .venv\Scripts\python -m pytest -q
 ```
 
@@ -48,16 +48,23 @@ Anaconda installs. Install [OBS Studio](https://obsproject.com) (26.1+) for the 
 
 ### Android sender
 
+Testers: see [docs/TESTERS.md](docs/TESTERS.md). To build the signed tester APK:
+
 ```
 cd android-capture
 set JAVA_HOME=C:\Program Files\Android\Android Studio\jbr
-gradlew assembleDebug
-adb install app\build\outputs\apk\debug\app-debug.apk
+gradlew assembleRelease                     # signed when keystore.properties exists (see below)
+copy app\build\outputs\apk\release\app-release.apk ..\dist\RoomSpaceCapture-0.2.apk
 adb reverse tcp:8765 tcp:8765               # USB: the phone then uses ws://127.0.0.1:8765
 ```
 
-ARCore phones send rotation + translation (parallax); others fall back to CameraX + the rotation-vector
-sensor (orientation only, translation never integrated from the IMU).
+`android-capture/keystore.properties` (git-ignored) holds `storeFile`, `storePassword`, `keyAlias`,
+`keyPassword` for `keystore/roomspace-testers.jks` (git-ignored). Keep both safe: updates to installed
+tester builds must be signed with the same key. Without the file, `assembleRelease` produces an unsigned APK.
+
+Front (selfie) camera: CameraX + rotation-vector orientation, the host turns the view 180° so the room
+behind you moves correctly. Back camera: ARCore (rotation + translation parallax) on supported phones,
+otherwise the same orientation-only path. Translation is never integrated from the IMU.
 
 ### Tools
 
@@ -65,6 +72,20 @@ sensor (orientation only, translation never integrated from the IMU).
   real phone protocol (testing without a phone).
 - `python -m tools.profile --image person.jpg [--vcam]` — end-to-end CPU profile (stage timings, FPS,
   latency).
+
+## How the person is blended into the room
+
+- **Matting:** MODNet (soft, hair-level alpha) on a worker thread. Each matte is composited with the exact
+  frame it was computed from, the matte shrinks instantly when you move, its edge is choked slightly and
+  edge colours are rebuilt from the person's interior, so the real room does not show around you. With no
+  fresh matte the person is hidden rather than shown with the real background.
+- **Room lighting:** the room around the virtual camera (from its current position) becomes spherical-
+  harmonic light; the person's shape (from the matte) is shaded by it, so turning toward the window lights
+  that side of your face and a red wall tints it.
+- **One lens:** background depth-of-field blur, foreground softened to the room's sharpness, light wrap at
+  the edges, then shared post-FX (lens blur, grain, optional pixelation/compression, rare events).
+
+All of these are sliders in the *Live output* panel and keys under `look` / `postfx` in the config.
 
 ## Configuration
 
@@ -93,11 +114,11 @@ environments/<id>/
 | P0 panorama viewer | done | supplied bedroom panorama imports and renders in Three.js with mouse yaw/pitch |
 | P1 depth-aware environment | done | per-face Depth Anything V2 Small, seam scale alignment, displaced GLB with fallback sphere; `tests/test_render.py` checks bounded parallax |
 | P2 environment library | done | import/duplicate/rename/delete/default/reprocess, background jobs, API tests |
-| P3 Android tracking | built, not phone-tested | APK compiles; protocol, token, clock sync and pose handling tested with a simulated phone |
-| P4 person compositing | done | MediaPipe matte + refinement, verified on a sample portrait |
+| P3 Android tracking | tester APK built, not phone-tested | signed release APK (front/back camera, ARCore optional); protocol, token, clock sync and pose handling tested with a simulated phone |
+| P4 person compositing | done | MODNet matting paired with its frame, decontaminated edges; verified on a sample portrait |
 | P5 lighting + post-FX | done | LUT colour/exposure/black-level match; seeded blur/grain/compression/dip events with bypass |
 | P6 virtual camera | output verified | pyvirtualcam opens *OBS Virtual Camera*; selection inside a conferencing app still needs a manual check |
-| P7 optimisation | done for dev machine | `tools.profile`: ~54 ms/frame at 720p (≈18 FPS sustainable vs 15 FPS target), CPU only |
+| P7 optimisation | done for dev machine | `tools.profile`: ~64 ms/frame at 720p with MODNet + relighting (≈15.6 FPS sustainable, worst case), CPU only |
 
 ## Limitations
 
